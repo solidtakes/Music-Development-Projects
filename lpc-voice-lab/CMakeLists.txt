@@ -109,6 +109,11 @@ if(TBX_BUILD_TESTS)
     target_include_directories(nuvo_lpc_tests PRIVATE Source)
     add_test(NAME nuvo_lpc_tests COMMAND nuvo_lpc_tests)
 
+    # Alpha 0.5.4 NuVo tuning: stability, distinct controls, TalkBox untouched.
+    add_executable(nuvo_tuning_tests Tests/NuVoTuningTests.cpp Source/TalkBoxCore.cpp)
+    target_include_directories(nuvo_tuning_tests PRIVATE Source)
+    add_test(NAME nuvo_tuning_tests COMMAND nuvo_tuning_tests)
+
     # Needs JUCE: legacy and new preset XML round trips through the processor.
     juce_add_console_app(lpc_state_tests PRODUCT_NAME "LPC State Tests")
     target_sources(lpc_state_tests PRIVATE

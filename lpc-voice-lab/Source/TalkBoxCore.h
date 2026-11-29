@@ -259,6 +259,16 @@ public:
         bool  unvoiced = false;
         float fricativeGainDb = -3.0f; // only in effect while unvoiced is on
         float lowEnd = 0.0f;           // 0..1
+
+        // NuVo tuning (Alpha 0.5.4). Read by the NuVo profile only; TalkBox
+        // never looks at them. The defaults reproduce Alpha 0.5.3 NuVo exactly.
+        float nuVoWidth = 0.5f;         // 0..1, formant bandwidth -80..+400 Hz, 0.5 = unchanged
+        float nuVoNasalDb = 0.0f;       // -12..0, broad dip around 1.1 kHz
+        float nuVoTiltDbOct = 0.0f;     // -6..+6, pivot 1 kHz
+        float nuVoShiftSemis = 0.0f;    // -6..+6, resonances only, not carrier pitch
+        float nuVoResonance = 0.5f;     // 0..1, envelope contrast x0.5..x2, 0.5 = x1
+        float nuVoPresenceDb = 0.0f;    // -12..+12, broad bell around 3.5 kHz
+        float nuVoFricativeDb = 0.0f;   // -48..0, trims the unvoiced passthrough
     };
 
     void prepare (double sampleRate);
@@ -296,6 +306,25 @@ private:
     template <bool fullRate>
     static void lpcDurbin (const float* r, int p, float* k, float* g) noexcept;
     void rebuildWindow (int n);
+
+    // NuVo tuning. Envelope parameters are smoothed once per LPC frame (the
+    // 50% overlapped windows then crossfade each change); the fricative trim
+    // is smoothed per sample. With every envelope control at its default the
+    // reshaping pass is skipped, so the 0.5.3 path runs untouched.
+    struct Tuning
+    {
+        float width = 0.5f, nasalDb = 0.0f, tiltDbOct = 0.0f, shiftSemis = 0.0f,
+              resonance = 0.5f, presenceDb = 0.0f;
+    };
+    static constexpr int kEnvBins = 512;   // envelope grid on 0..Nyquist
+    void advanceTuning() noexcept;
+    void buildLagWindow (float width) noexcept;
+    bool reshapeActive() const noexcept;
+    void reshapeEnvelope (const float* r, int o, float* k, float* g) noexcept;
+    Tuning tuningTarget, tuning;
+    float fricTrimTarget = 1.0f, fricTrim = 1.0f, fricTrimCoef = 0.0f;
+    std::vector<float> envCos, envSin, envLog, envTmp, envEq;
+    Tuning eqBuilt;
 
     // Upstream clamps the rate to 8-96 kHz before sizing the analysis window
     // and the LPC order, so that stays as it was. The added stages need the

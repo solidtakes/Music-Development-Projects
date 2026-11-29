@@ -37,6 +37,11 @@ namespace
 
     const juce::Rectangle<int> meterArea { 738, 77, 348, 69 };
 
+    // NuVo tuning strip, shown in NuVo mode only.
+    constexpr std::array<const char*, 7> tuningCaptions {
+        "WIDTH", "NASAL", "TILT", "SHIFT", "RESONANCE", "PRESENCE", "FRICATIVE" };
+    constexpr int kTuningTop = 451, kFooterTop = 715;
+
     juce::Font font (float size, int style = juce::Font::plain)
     {
         return juce::Font (juce::FontOptions (size, style));
@@ -272,6 +277,33 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
         slider.updateText();
     }
 
+    for (size_t i = 0; i < tuningControls.size(); ++i)
+    {
+        auto& slider = tuningControls[i];
+        const auto& spec = LPCVoiceLabProcessor::nuVoTuning[i];
+        slider.setLookAndFeel (&skin);
+        slider.setComponentID (spec.id);
+        slider.setName (processor.apvts.getParameter (spec.id)->getName (64));
+        slider.setTitle (slider.getName());
+        slider.setDescription (spec.unit);
+        slider.setSliderStyle (juce::Slider::LinearVertical);
+        slider.setTextBoxStyle (juce::Slider::TextBoxAbove, false, 70, 34);
+        slider.setColour (juce::Slider::textBoxTextColourId, paper);
+        slider.setColour (juce::Slider::textBoxBackgroundColourId, ink);
+        slider.setColour (juce::Slider::textBoxOutlineColourId, red.withAlpha (0.75f));
+        addChildComponent (slider);
+        // The attachment also sets double-click to the parameter default.
+        tuningAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>
+            (processor.apvts, spec.id, slider);
+        slider.textFromValueFunction = [] (double value) { return juce::String (value, 1); };
+        slider.valueFromTextFunction = [] (const juce::String& input) { return input.getDoubleValue(); };
+        slider.updateText();
+    }
+    resetTuning.setComponentID ("nuvo_reset");
+    resetTuning.setTitle ("Reset NuVo Tuning");
+    resetTuning.onClick = [this] { processor.resetNuVoTuning(); };
+    addChildComponent (resetTuning);
+
     orderChoice.setName ("Order");
     orderChoice.setComponentID ("order");
     orderChoice.addItem ("NORMAL", 1);
@@ -344,7 +376,7 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
     addAndMakeVisible (presetMessage);
 
     refreshPresetList();
-    setSize (1120, 480);
+    setSize (1120, 745);
     startTimerHz (24);
 }
 
@@ -353,6 +385,8 @@ LPCVoiceLabEditor::~LPCVoiceLabEditor()
     processor.voiceModeChanged.removeChangeListener (this);
     stopTimer();
     for (auto& slider : controls)
+        slider.setLookAndFeel (nullptr);
+    for (auto& slider : tuningControls)
         slider.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
@@ -510,6 +544,10 @@ void LPCVoiceLabEditor::refreshVoiceModeDisplay()
     const bool isNuVo = processor.getVoiceMode() == LPCVoiceLabProcessor::VoiceMode::nuVo;
     talkBoxButton.setToggleState (! isNuVo, juce::dontSendNotification);
     nuVoButton.setToggleState (isNuVo, juce::dontSendNotification);
+    for (auto& slider : tuningControls)
+        slider.setVisible (isNuVo);
+    resetTuning.setVisible (isNuVo);
+    repaint (0, kTuningTop, getWidth(), kFooterTop - kTuningTop);
 }
 
 void LPCVoiceLabEditor::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -525,7 +563,7 @@ void LPCVoiceLabEditor::timerCallback()
 void LPCVoiceLabEditor::paint (juce::Graphics& g)
 {
     g.fillAll (graphite);
-    for (int y = 61; y < 449; ++y)
+    for (int y = 61; y < kFooterTop - 2; ++y)
     {
         g.setColour (y % 3 == 0 ? juce::Colours::white.withAlpha (0.010f)
                                 : juce::Colours::black.withAlpha (0.04f));
@@ -575,11 +613,30 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
     }
     label (g, "ORDER", { 924, 226, 158, 23 }, 12.0f, muted);
 
-    g.setColour (ink);
-    g.fillRect (0, 451, getWidth(), getHeight() - 451);
     g.setColour (rim);
-    g.drawHorizontalLine (451, 0.0f, (float) getWidth());
-    label (g, "ALPHA 0.5.3", { 929, 452, 158, 27 }, 12.0f, muted,
+    g.drawHorizontalLine (kTuningTop, 0.0f, (float) getWidth());
+    label (g, "NUVO TUNING", { 38, kTuningTop + 8, 300, 20 }, 12.0f, muted);
+    if (processor.getVoiceMode() == LPCVoiceLabProcessor::VoiceMode::nuVo)
+    {
+        for (size_t i = 0; i < tuningControls.size(); ++i)
+        {
+            const int x = 27 + (int) i * 86;
+            label (g, tuningCaptions[i], { x, 678, 84, 20 }, 13.0f, paper,
+                   juce::Justification::centred, juce::Font::bold);
+            label (g, LPCVoiceLabProcessor::nuVoTuning[i].unit, { x, 697, 84, 15 }, 11.0f, muted,
+                   juce::Justification::centred);
+        }
+    }
+    else
+    {
+        label (g, "SELECT NUVO TO EDIT ITS TUNING", { 38, 560, 600, 24 }, 13.0f, muted);
+    }
+
+    g.setColour (ink);
+    g.fillRect (0, kFooterTop, getWidth(), getHeight() - kFooterTop);
+    g.setColour (rim);
+    g.drawHorizontalLine (kFooterTop, 0.0f, (float) getWidth());
+    label (g, "ALPHA 0.5.4", { 929, kFooterTop + 1, 158, 27 }, 12.0f, muted,
            juce::Justification::centredRight);
 }
 
@@ -589,7 +646,10 @@ void LPCVoiceLabEditor::resized()
     savePreset.setBounds (831, 13, 76, 32);
     openPreset.setBounds (915, 13, 60, 32);
     programButton.setBounds (983, 13, 114, 32);
-    presetMessage.setBounds (27, 452, 850, 27);
+    presetMessage.setBounds (27, kFooterTop + 1, 850, 27);
+    for (size_t i = 0; i < tuningControls.size(); ++i)
+        tuningControls[i].setBounds (27 + (int) i * 86, 484, 84, 190);
+    resetTuning.setBounds (923, 484, 158, 33);
 
     talkBoxButton.setBounds (38, 105, 124, 34);
     nuVoButton.setBounds (170, 105, 116, 34);

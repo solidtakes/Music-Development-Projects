@@ -48,6 +48,9 @@ private:
     GraphiteLook skin;
     std::array<juce::Slider, 10> controls;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 10> attachments;
+    std::array<juce::Slider, 7> tuningControls;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 7> tuningAttachments;
+    juce::TextButton resetTuning { "RESET NUVO TUNING" };
     juce::ComboBox orderChoice;
     juce::TextButton talkBoxButton { "TALKBOX" };
     juce::TextButton nuVoButton { "NUVO" };

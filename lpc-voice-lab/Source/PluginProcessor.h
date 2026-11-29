@@ -53,6 +53,19 @@ public:
     bool restoreStateXml (const juce::XmlElement&, bool notifyHost = true);
     void applyFactoryPreset (int index);
 
+    // Alpha 0.5.4 NuVo tuning: IDs, ranges and defaults (defaults = 0.5.3 NuVo).
+    struct NuVoTuningSpec { const char* id; const char* name; float min, max, def; const char* unit; };
+    static constexpr std::array<NuVoTuningSpec, 7> nuVoTuning {{
+        { "nuvo_width",     "NuVo Formant Width",   0.0f, 100.0f,  50.0f, "%" },
+        { "nuvo_nasal",     "NuVo Nasal Reduction", -12.0f,  0.0f,  0.0f, "dB" },
+        { "nuvo_tilt",      "NuVo Spectral Tilt",   -6.0f,   6.0f,  0.0f, "dB/oct" },
+        { "nuvo_shift",     "NuVo Formant Shift",   -6.0f,   6.0f,  0.0f, "st" },
+        { "nuvo_resonance", "NuVo Resonance",        0.0f, 100.0f, 50.0f, "%" },
+        { "nuvo_presence",  "NuVo Presence",       -12.0f,  12.0f,  0.0f, "dB" },
+        { "nuvo_fricative", "NuVo Fricative",      -48.0f,   0.0f,  0.0f, "dB" } }};
+    /** Returns every NuVo tuning control to its default, as host gestures. */
+    void resetNuVoTuning();
+
     // UI-only: fires (asynchronously, on the message thread) whenever the
     // voice mode changes, including host session restores, so an open editor
     // can refresh its mode display. Independent of host notification.
@@ -86,6 +99,7 @@ private:
     std::atomic<float>* pRetro    = nullptr;
     std::atomic<float>* pGrit     = nullptr;
     std::atomic<float>* pBandwidth = nullptr;
+    std::array<std::atomic<float>*, 7> pNuVo {};
 
     static constexpr int kChunkSize = 1024;
     std::array<float, kChunkSize> voiceScratch {};

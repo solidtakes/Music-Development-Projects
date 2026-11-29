@@ -11,6 +11,7 @@
  */
 
 #include "PluginProcessor.h"
+#include <functional>
 
 #include <cstdio>
 #include <map>
@@ -63,7 +64,15 @@ const Values kNewValues {
     { "unvoiced", 0.0f }, { "fricative", 4.0f }, { "lowend", 0.9f },
     { "micgain", -12.0f }, { "cargain", 6.0f }, { "outgain", -3.0f },
     { "bypass", 1.0f }, { "retro", 0.0f }, { "grit", 0.75f }, { "bandwidth", 9000.0f },
-    { "tracking", 63.0f } };
+    { "tracking", 63.0f },
+    { "nuvo_width", 72.0f }, { "nuvo_nasal", -7.5f }, { "nuvo_tilt", 2.5f },
+    { "nuvo_shift", -3.0f }, { "nuvo_resonance", 30.0f }, { "nuvo_presence", 4.5f },
+    { "nuvo_fricative", -18.0f } };
+
+const Values kNuVoNeutral {
+    { "nuvo_width", 50.0f }, { "nuvo_nasal", 0.0f }, { "nuvo_tilt", 0.0f },
+    { "nuvo_shift", 0.0f }, { "nuvo_resonance", 50.0f }, { "nuvo_presence", 0.0f },
+    { "nuvo_fricative", 0.0f } };
 
 void setValues (LPCVoiceLabProcessor& p, const Values& values)
 {
@@ -96,7 +105,8 @@ void parameterIdsUnchanged()
     LPCVoiceLabProcessor p;
     const char* ids[] { "wet", "dry", "quality", "order", "unvoiced", "fricative", "lowend",
                         "micgain", "cargain", "outgain", "bypass", "retro", "grit", "bandwidth",
-                        "tracking" };
+                        "tracking", "nuvo_width", "nuvo_nasal", "nuvo_tilt", "nuvo_shift",
+                        "nuvo_resonance", "nuvo_presence", "nuvo_fricative" };
     const auto& params = p.getParameters();
     bool ok = params.size() == (int) std::size (ids);
     std::string detail = std::to_string (params.size()) + " params";
@@ -104,10 +114,10 @@ void parameterIdsUnchanged()
     {
         auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (params[i]);
         ok = withId != nullptr && withId->paramID == ids[i]
-            && withId->getVersionHint() == (i < 14 ? 1 : 2);
+            && withId->getVersionHint() == (i < 14 ? 1 : i == 14 ? 2 : 3);
         if (! ok) detail += ", mismatch at " + std::to_string (i);
     }
-    check (ok, "14 original IDs and archived Tracking ID in order", detail);
+    check (ok, "original IDs, archived Tracking and 0.5.4 NuVo tuning IDs in order", detail);
 }
 
 void legacyPresetDefaultsToTalkBox()
@@ -499,6 +509,109 @@ void captureEditor (const juce::File& directory)
     }
 }
 
+// Alpha 0.5.4 NuVo tuning: legacy state is neutral, automation reaches NuVo
+// only, the editor shows the controls in NuVo mode, Reset restores defaults.
+void renderBlocks (LPCVoiceLabProcessor& p, int blocks, std::vector<float>& out,
+                   const std::function<void (int)>& perBlock = {})
+{
+    constexpr int rate = 48000, block = 256;
+    juce::AudioBuffer<float> buffer (4, block);
+    juce::MidiBuffer midi;
+    for (int b = 0; b < blocks; ++b)
+    {
+        if (perBlock) perBlock (b);
+        for (int i = 0; i < block; ++i)
+        {
+            const double t = juce::MathConstants<double>::twoPi * (b * block + i) / rate;
+            const float voice = (float) (0.15 * (std::sin (540.0 * t) + std::sin (1580.0 * t) + 0.5 * std::sin (2600.0 * t)));
+            const float carrier = (float) (0.30 * (std::sin (107.0 * t) + 0.4 * std::sin (1284.0 * t)));
+            for (int channel = 0; channel < 4; ++channel)
+                buffer.setSample (channel, i, channel < 2 ? voice : carrier);
+        }
+        p.processBlock (buffer, midi);
+        for (int i = 0; i < block; ++i) out.push_back (buffer.getSample (0, i));
+    }
+}
+
+void nuVoTuningStateAndAutomation()
+{
+    {
+        LPCVoiceLabProcessor p;
+        setValues (p, kNewValues);
+        auto xml = parse (kLegacyPreset);
+        xml->setAttribute ("voiceMode", "NuVo");
+        const bool restored = p.restoreStateXml (*xml);
+        const auto bad = compareValues (p, kNuVoNeutral);
+        check (restored && bad.empty(), "pre-0.5.4 state restores neutral NuVo tuning", bad);
+    }
+
+    const auto render = [] (Mode mode, bool automate)
+    {
+        LPCVoiceLabProcessor p;
+        p.enableAllBuses();
+        p.setVoiceMode (mode, false);
+        p.prepareToPlay (48000, 256);
+        std::vector<float> out;
+        auto& shift = *p.apvts.getParameter ("nuvo_shift");
+        auto& presence = *p.apvts.getParameter ("nuvo_presence");
+        renderBlocks (p, 120, out, [&] (int b)
+        {
+            if (automate && b == 40)
+            {
+                shift.setValueNotifyingHost (shift.convertTo0to1 (5.0f));
+                presence.setValueNotifyingHost (presence.convertTo0to1 (9.0f));
+            }
+        });
+        return out;
+    };
+    const auto tbPlain = render (Mode::talkBox, false), tbAuto = render (Mode::talkBox, true);
+    const auto nvPlain = render (Mode::nuVo, false), nvAuto = render (Mode::nuVo, true);
+    double nvDiff = 0.0; bool tbEqual = tbPlain == tbAuto, finite = true;
+    for (size_t i = 0; i < nvPlain.size(); ++i)
+    {
+        nvDiff = std::max (nvDiff, (double) std::abs (nvPlain[i] - nvAuto[i]));
+        finite = finite && std::isfinite (nvAuto[i]);
+    }
+    const bool beforeEqual = std::equal (nvPlain.begin(), nvPlain.begin() + 40 * 256, nvAuto.begin());
+    check (tbEqual && beforeEqual && nvDiff > 0.01 && finite,
+           "NuVo tuning automation reaches NuVo only",
+           "nuvo max diff " + std::to_string (nvDiff));
+
+    LPCVoiceLabProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+    auto* width = dynamic_cast<juce::Slider*> (editor->findChildWithID ("nuvo_width"));
+    auto* reset = dynamic_cast<juce::Button*> (editor->findChildWithID ("nuvo_reset"));
+    if (width == nullptr || reset == nullptr)
+    {
+        check (false, "NuVo tuning editor controls present");
+        return;
+    }
+    p.setVoiceMode (Mode::talkBox, false);
+    p.voiceModeChanged.dispatchPendingMessages();
+    const bool hiddenInTalkBox = ! width->isVisible() && ! reset->isVisible();
+    p.setVoiceMode (Mode::nuVo, false);
+    p.voiceModeChanged.dispatchPendingMessages();
+    const bool shownInNuVo = width->isVisible() && reset->isVisible();
+    check (hiddenInTalkBox && shownInNuVo, "NuVo tuning controls shown in NuVo mode only");
+
+    bool follow = true, doubleClick = true;
+    for (const auto& spec : LPCVoiceLabProcessor::nuVoTuning)
+    {
+        auto* slider = dynamic_cast<juce::Slider*> (editor->findChildWithID (spec.id));
+        auto* parameter = p.apvts.getParameter (spec.id);
+        const float target = spec.min + 0.8f * (spec.max - spec.min);
+        parameter->setValueNotifyingHost (parameter->convertTo0to1 (target));
+        follow = follow && slider != nullptr && std::abs (slider->getValue() - target) < 0.051;
+        doubleClick = doubleClick && slider != nullptr && slider->isDoubleClickReturnEnabled()
+                   && std::abs (slider->getDoubleClickReturnValue() - spec.def) < 1.0e-4;
+    }
+    check (follow, "NuVo tuning faders follow host automation");
+    check (doubleClick, "NuVo tuning faders double-click to default");
+    if (reset->onClick) reset->onClick();  // the button's wired action
+    const auto bad = compareValues (p, kNuVoNeutral);
+    check (bad.empty(), "Reset NuVo Tuning restores every default", bad);
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -524,6 +637,7 @@ int main (int argc, char** argv)
     userChangesStillNotify();
     editorFollowsModeChanges();
     editorControlsFollowState();
+    nuVoTuningStateAndAutomation();
     if (argc == 3 && juce::String (argv[1]) == "--editor-screenshots")
         captureEditor (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
 

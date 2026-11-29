@@ -290,11 +290,21 @@ void TalkBoxCore::prepare (double sampleRate)
         analysisContour.a2 = (1.0f - alpha / amplitude) / a0;
         // A Gaussian autocorrelation lag window broadens overly narrow
         // envelope peaks before Durbin solves the lattice coefficients.
-        for (size_t i = 1; i < lagWindow.size(); ++i)
+        buildLagWindow (0.5f);
+
+        envCos.assign (2 * kEnvBins, 0.0f);
+        envSin.assign (2 * kEnvBins, 0.0f);
+        for (int b = 0; b < 2 * kEnvBins; ++b)
         {
-            const float lag = kTwoPi * 20.0f * (float) i / srTrue;
-            lagWindow[i] = std::exp (-0.5f * lag * lag);
+            const double phase = 3.14159265358979323846 * (double) b / (double) kEnvBins;
+            envCos[(size_t) b] = (float) std::cos (phase);
+            envSin[(size_t) b] = (float) std::sin (phase);
         }
+        envLog.assign (kEnvBins + 1, 0.0f);
+        envTmp.assign (kEnvBins + 1, 0.0f);
+        envEq.assign (kEnvBins + 1, 0.0f);
+        eqBuilt = Tuning {};   // matches the all-zero curve
+        fricTrimCoef = 1.0f - std::exp (-1.0f / (0.020f * srTrue));
     }
 
     uv.prepare (srTrue);
@@ -335,6 +345,152 @@ void TalkBoxCore::reset()
 
     uv.resetAll();
     lowEnd.reset();
+
+    if (profile == Profile::nuVo)
+    {
+        tuning = tuningTarget;
+        fricTrim = fricTrimTarget;
+    }
+}
+
+void TalkBoxCore::buildLagWindow (float) noexcept
+{
+    // The Alpha 0.5.3 window, unchanged.
+    for (size_t i = 1; i < lagWindow.size(); ++i)
+    {
+        const float lag = kTwoPi * 20.0f * (float) i / srTrue;
+        lagWindow[i] = std::exp (-0.5f * lag * lag);
+    }
+}
+
+bool TalkBoxCore::reshapeActive() const noexcept
+{
+    return tuning.width != 0.5f || tuning.nasalDb != 0.0f || tuning.tiltDbOct != 0.0f || tuning.shiftSemis != 0.0f
+        || tuning.resonance != 0.5f || tuning.presenceDb != 0.0f;
+}
+
+void TalkBoxCore::advanceTuning() noexcept
+{
+    // Once per LPC frame: move most of the way to the target, snap when close.
+    const auto step = [] (float& v, float target, float snap)
+    {
+        v += 0.6f * (target - v);
+        if (std::abs (target - v) < snap) v = target;
+    };
+    step (tuning.width, tuningTarget.width, 1.0e-4f);
+    step (tuning.nasalDb, tuningTarget.nasalDb, 1.0e-3f);
+    step (tuning.tiltDbOct, tuningTarget.tiltDbOct, 1.0e-3f);
+    step (tuning.shiftSemis, tuningTarget.shiftSemis, 1.0e-3f);
+    step (tuning.resonance, tuningTarget.resonance, 1.0e-4f);
+    step (tuning.presenceDb, tuningTarget.presenceDb, 1.0e-3f);
+}
+
+// Reshapes the all-pole envelope Durbin just fitted, then refits it. The model
+// spectrum G^2 / |A|^2 is sampled on a uniform grid, edited in the log domain
+// (shift, contrast, EQ), turned back into an autocorrelation by a cosine
+// transform and solved again. The edited spectrum is strictly positive, so
+// the autocorrelation stays positive definite and Durbin returns |k| < 1;
+// the existing 0.995 clamp still applies. Frame power is preserved, so the
+// controls change tone rather than level.
+void TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) noexcept
+{
+    constexpr int M = kEnvBins;
+    float a[kNuVoOrdMax], t[kNuVoOrdMax], rr[kNuVoOrdMax];
+
+    // Reflection coefficients back to the direct-form predictor.
+    a[0] = 1.0f;
+    for (int i = 1; i <= o; ++i)
+    {
+        for (int j = 1; j < i; ++j) t[j] = a[j] + k[i] * a[i - j];
+        for (int j = 1; j < i; ++j) a[j] = t[j];
+        a[i] = k[i];
+    }
+
+    // Formant Width: evaluating A(z / gamma) moves every resonance's
+    // bandwidth by the same number of hertz, -80 Hz at 0% to +400 Hz at 100%.
+    const float widen = tuning.width >= 0.5f ? 800.0f * (tuning.width - 0.5f)
+                                             : 160.0f * (tuning.width - 0.5f);
+    const float gamma = std::exp (-3.14159265f * widen / srTrue);
+    float radius = 1.0f;
+    for (int j = 1; j <= o; ++j) { radius *= gamma; a[j] *= radius; }
+
+    const float logGain = std::log (std::max ((*g) * (*g), 1.0e-30f));
+    for (int b = 0; b <= M; ++b)
+    {
+        float re = 0.0f, im = 0.0f;
+        int index = 0;
+        for (int j = 0; j <= o; ++j)
+        {
+            re += a[j] * envCos[(size_t) index];
+            im += a[j] * envSin[(size_t) index];
+            index += b;
+            if (index >= 2 * M) index -= 2 * M;
+        }
+        envLog[(size_t) b] = logGain - std::log (std::max (re * re + im * im, 1.0e-30f));
+    }
+
+    // Formant shift resamples the envelope in frequency; the carrier is untouched.
+    const float ratio = std::exp2 (tuning.shiftSemis / 12.0f);
+    const float beta = std::exp2 (2.0f * (tuning.resonance - 0.5f));
+    // Tilt, Nasal and Presence form one EQ curve (natural-log power units),
+    // rebuilt only when one of them moves.
+    if (tuning.tiltDbOct != eqBuilt.tiltDbOct || tuning.nasalDb != eqBuilt.nasalDb
+        || tuning.presenceDb != eqBuilt.presenceDb)
+    {
+        const float ln10over10 = 0.230258509f;
+        const float binHz = 0.5f * srTrue / (float) M;
+        for (int b = 0; b <= M; ++b)
+        {
+            const float hz = std::max ((float) b * binHz, 50.0f);
+            const float octaves = std::log2 (hz / 1000.0f);
+            const float nasal = std::log2 (hz / 1100.0f) / 0.5f;
+            const float presence = std::log2 (hz / 3500.0f) / 0.6f;
+            const float db = tuning.tiltDbOct * octaves
+                           + tuning.nasalDb * std::exp (-0.5f * nasal * nasal)
+                           + tuning.presenceDb * std::exp (-0.5f * presence * presence);
+            envEq[(size_t) b] = db * ln10over10;
+        }
+        eqBuilt = tuning;
+    }
+    float peak = -1.0e30f;
+    for (int b = 0; b <= M; ++b)
+    {
+        const float source = (float) b / ratio;
+        float v;
+        if (source >= (float) M) v = envLog[(size_t) M];
+        else
+        {
+            const int i0 = (int) source;
+            const float frac = source - (float) i0;
+            v = envLog[(size_t) i0] + frac * (envLog[(size_t) i0 + 1] - envLog[(size_t) i0]);
+        }
+        v *= beta;  // Resonance scales the peak-to-valley contrast in dB
+
+        v += envEq[(size_t) b];
+        envTmp[(size_t) b] = v;
+        peak = std::max (peak, v);
+    }
+
+    for (int b = 0; b <= M; ++b)
+        envTmp[(size_t) b] = std::exp (envTmp[(size_t) b] - peak) * (b == 0 || b == M ? 1.0f : 2.0f);
+    for (int m = 0; m <= o; ++m)
+    {
+        float sum = 0.0f;
+        int index = 0;
+        for (int b = 0; b <= M; ++b)
+        {
+            sum += envTmp[(size_t) b] * envCos[(size_t) index];
+            index += m;
+            if (index >= 2 * M) index -= 2 * M;
+        }
+        rr[m] = sum;
+    }
+    if (! (rr[0] > 0.0f) || ! std::isfinite (rr[0])) return;  // keep the plain fit
+
+    const float scale = r[0] / rr[0];
+    for (int m = 0; m <= o; ++m) rr[m] *= scale;
+    rr[0] *= 1.0015f;
+    lpcDurbin<true> (rr, o, k, g);
 }
 
 void TalkBoxCore::setParams (const Params& p)
@@ -357,6 +513,19 @@ void TalkBoxCore::setParams (const Params& p)
         const float quality = std::isfinite (p.quality) ? std::clamp (p.quality, 0.0f, 1.0f) : 0.0f;
         const float spanAt48k = p.orderHigh ? 68.0f : 46.0f;
         O = std::clamp (6 + (int) (quality * spanAt48k * sr / 48000.0f), 6, kNuVoOrdMax - 1);
+
+        const auto clampFinite = [] (float v, float lo, float hi, float fallback)
+        {
+            return std::isfinite (v) ? std::clamp (v, lo, hi) : fallback;
+        };
+        tuningTarget.width      = clampFinite (p.nuVoWidth, 0.0f, 1.0f, 0.5f);
+        tuningTarget.nasalDb    = clampFinite (p.nuVoNasalDb, -12.0f, 0.0f, 0.0f);
+        tuningTarget.tiltDbOct  = clampFinite (p.nuVoTiltDbOct, -6.0f, 6.0f, 0.0f);
+        tuningTarget.shiftSemis = clampFinite (p.nuVoShiftSemis, -6.0f, 6.0f, 0.0f);
+        tuningTarget.resonance  = clampFinite (p.nuVoResonance, 0.0f, 1.0f, 0.5f);
+        tuningTarget.presenceDb = clampFinite (p.nuVoPresenceDb, -12.0f, 12.0f, 0.0f);
+        const float trimDb = clampFinite (p.nuVoFricativeDb, -48.0f, 0.0f, 0.0f);
+        fricTrimTarget = trimDb == 0.0f ? 1.0f : dbToGain (trimDb);
     }
 
     const bool wantUnvoiced = p.unvoiced;
@@ -436,6 +605,12 @@ void TalkBoxCore::processProfile (const float* inL, const float* inR,
         if (unvoicedOn)
         {
             passSample = uv.band (o) * gate * passGain;
+            if constexpr (fullRate)
+            {
+                fricTrim += fricTrimCoef * (fricTrimTarget - fricTrim);
+                if (std::abs (fricTrimTarget - fricTrim) < 1.0e-6f) fricTrim = fricTrimTarget;
+                passSample *= fricTrim;
+            }
             duck = 1.0f - gate * (1.0f - kUvDuck);
         }
 
@@ -537,6 +712,7 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
     }
     if constexpr (fullRate)
     {
+        advanceTuning();
         r[0] *= 1.0015f;
         for (int lag = 1; lag <= o; ++lag) r[lag] *= lagWindow[(size_t) lag];
     }
@@ -549,6 +725,41 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
     if (r[0] < minimum) { for (i = 0; i < n; i++) buf[i] = 0.0f; return; }
 
     lpcDurbin<fullRate> (r, o, k, &G);  // calc reflection coeffs
+    if constexpr (fullRate)
+    {
+        if (G > 0.0f && reshapeActive())
+        {
+            // Keep the 0.5.3 fit to measure against: tuning changes timbre,
+            // not level. Both lattices are driven by this frame's own carrier
+            // and the reshaped gain is matched to the original's output energy.
+            float original[maxOrder];
+            for (i = 1; i <= o; i++) original[i] = std::clamp (k[i], -0.995f, 0.995f);
+            const float originalGain = G;
+            reshapeEnvelope (r, o, k, &G);
+            for (i = 1; i <= o; i++) k[i] = std::clamp (k[i], -0.995f, 0.995f);
+            const auto energy = [&] (const float* kk, float gain)
+            {
+                double sum = 0.0;
+                for (j = 0; j <= o; j++) z[j] = 0.0f;
+                for (i = 0; i < n; i++)
+                {
+                    x = gain * car[i];
+                    for (j = o; j > 0; j--)
+                    {
+                        x -= kk[j] * z[j - 1];
+                        z[j] = z[j - 1] + kk[j] * x;
+                    }
+                    z[0] = x;
+                    sum += (double) x * x;
+                }
+                return sum;
+            };
+            const double before = energy (original, originalGain), after = energy (k, G);
+            if (before > 0.0 && after > 0.0 && std::isfinite (after))
+                G *= (float) std::clamp (std::sqrt (before / after), 1.0 / 16.0, 16.0);
+            for (j = 0; j <= o; j++) z[j] = 0.0f;
+        }
+    }
     // Full-rate prediction and the one-sample difference have a quieter
     // residual. Match the voiced excitation before the unvoiced mix.
     if constexpr (fullRate) G *= 3.7f;
