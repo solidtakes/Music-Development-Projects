@@ -11,7 +11,10 @@ except ImportError:
           "This Live version may have renamed or removed it.")
     raise
 
-SCRIPT_VERSION = "0.1.4"
+SCRIPT_VERSION = "0.1.5"
+SEND_NOTE = 41
+REW_NOTE = 91
+FF_NOTE = 92
 VPOT_SENSITIVITY_MULTIPLIER = 10.0
 
 # True: every button press/release and unexpected CC that reaches this script is
@@ -64,12 +67,22 @@ class Radikal_SAC2K(MackieControl):
         self._focus_listening = False
         self._marker_held = set()
         self._marker_flash_ticks = 0
+        self._nav_flash = {FROM_NOTE: 0, TO_NOTE: 0}
+        self._resize_held = set()
+        self._send_held = False
+        self._send_index = 0
+        self._send_controller = None
+        self._send_originals = []
+        self._scrub_down = False
+        self._capture_held = False
+        self._capture_ticks = 0
         self._marker_led_cache = None
         self._edit_target = TARGET_ARRANGEMENT
         self._disconnecting = False
         self._last_refused_clip = None
         self._held_ff_rew = set()
         MackieControl.__init__(self, c_instance)
+        self._install_send_mapping()
         song = self.song()
         song.add_record_mode_listener(self._update_record_led)
         song.add_session_record_listener(self._update_record_led)
@@ -82,6 +95,9 @@ class Radikal_SAC2K(MackieControl):
     def disconnect(self):
         print("Radikal_SAC2K: v%s disconnecting" % SCRIPT_VERSION)
         self._disconnecting = True
+        for name, original in self._send_originals:
+            setattr(self._send_controller, name, original)
+        self._send_originals = []
         self._loop_held = False
         self._loop_used = False
         if self._focus_listening:
@@ -106,7 +122,7 @@ class Radikal_SAC2K(MackieControl):
                     and args[2] == 0 and args[3] in _VPOT_CCS
                     and args[4] == midi_map.MapMode.relative_signed_bit
                     and not kwargs and not getattr(args[1], "is_quantized", False)):
-                sensitivity = (args[7] if len(args) == 8 else 1.0) * VPOT_SENSITIVITY_MULTIPLIER
+                sensitivity = (args[7] if len(args) == 8 else 1.0) * (1.0 if self._shift_held else VPOT_SENSITIVITY_MULTIPLIER)
                 try:
                     result = original(*(args[:7] + (sensitivity,)))
                 except (TypeError, ValueError, RuntimeError):
@@ -132,6 +148,11 @@ class Radikal_SAC2K(MackieControl):
         self._loop_held = False
         self._loop_used = False
         self._held_ff_rew.clear()
+        self._resize_held.clear()
+        self._send_held = False
+        self._scrub_down = False
+        self._capture_held = False
+        self.request_rebuild_midi_map()
         self._marker_held.clear()
         self._marker_led_cache = None
         MackieControl.refresh_state(self)
@@ -143,6 +164,10 @@ class Radikal_SAC2K(MackieControl):
             self._sync_insert_marker()
         if self._marker_flash_ticks > 0:
             self._marker_flash_ticks -= 1
+        for note in self._nav_flash:
+            self._nav_flash[note] = max(0, self._nav_flash[note] - 1)
+        if self._capture_held:
+            self._capture_ticks += 1
         self._update_marker_leds()
 
     # --- MIDI in -------------------------------------------------------------
@@ -179,12 +204,39 @@ class Radikal_SAC2K(MackieControl):
     def _handle_button(self, note, pressed):
         """Returns True when the button is handled here and kept from stock."""
         if note == SHIFT_NOTE:
-            self._shift_held = pressed
+            if self._shift_held != pressed:
+                self._shift_held = pressed
+                self.request_rebuild_midi_map()
             # Stock still gets its own SHIFT note, so SHIFT+PLAY etc. stay stock.
             return SHIFT_NOTE != _STOCK_SHIFT_NOTE
+        if note in _FF_REW_NOTES:
+            if note in self._resize_held:
+                if not pressed:
+                    self._resize_held.discard(note)
+                return True
+            if pressed and self._loop_held and note not in self._held_ff_rew:
+                self._resize_held.add(note)
+                self._loop_used = True
+                if not self._shift_held:
+                    self._resize_loop(note == FF_NOTE)
+                return True
+        if note == SEND_NOTE and self._send_controller is not None:
+            if pressed and not self._send_held:
+                self._send_held = True
+                controller = self._send_controller
+                from MackieControl.consts import CSM_SENDS
+                count = len(self.song().return_tracks)
+                self._send_index = ((self._send_index + 1) % count if count else 0) if controller.assignment_mode() == CSM_SENDS else 0
+                controller.handle_assignment_switch_ids(SEND_NOTE, 127)
+            elif not pressed:
+                self._send_held = False
+            return True
         if note in (FROM_NOTE, STORE_NOTE, TO_NOTE):
             if not pressed:
                 self._marker_held.discard(note)
+                if note == STORE_NOTE and self._capture_held:
+                    self._capture_held = False
+                    self._capture(self._capture_ticks >= 6)
                 return True
             if note in self._marker_held:
                 return True
@@ -195,19 +247,24 @@ class Radikal_SAC2K(MackieControl):
                     song.punch_in = not song.punch_in
                 elif song.can_jump_to_prev_cue:
                     song.jump_to_prev_cue()
+                    self._nav_flash[FROM_NOTE] = 5
                     self._sync_insert_marker()
             elif note == TO_NOTE:
                 if self._shift_held:
                     song.punch_out = not song.punch_out
                 elif song.can_jump_to_next_cue:
                     song.jump_to_next_cue()
+                    self._nav_flash[TO_NOTE] = 5
                     self._sync_insert_marker()
-            elif not self._shift_held:
+            elif self._shift_held:
+                self._capture_held = True
+                self._capture_ticks = 0
+            else:
                 # set_or_delete_cue is a toggle: guard existing locators.
                 position = song.current_song_time if song.is_playing else song.start_time
                 if not any(abs(cue.time - position) < 0.00001 for cue in song.cue_points):
                     song.set_or_delete_cue()
-                    self._marker_flash_ticks = 3
+                    self._marker_flash_ticks = 5
             self._update_marker_leds()
             return True
         if note == LOOP_NOTE:
@@ -215,6 +272,9 @@ class Radikal_SAC2K(MackieControl):
                 if not self._loop_held:
                     self._loop_held = True
                     self._loop_used = False
+                    if self._shift_held:
+                        self._loop_used = True
+                        self._loop_selection()
             elif self._loop_held:
                 used = self._loop_used
                 self._loop_held = False
@@ -225,10 +285,10 @@ class Radikal_SAC2K(MackieControl):
                     self._update_marker_leds()
             return True
         if note == SCRUB_NOTE:
-            if pressed and not self._shift_held:
+            if pressed and not self._scrub_down and not self._shift_held:
                 self._scrub_latched = not self._scrub_latched
                 self._update_scrub_led()
-                # Reserved for a later clip-editing build.
+            self._scrub_down = pressed
             return True
         if note == RECORD_NOTE:
             if pressed:
@@ -261,7 +321,148 @@ class Radikal_SAC2K(MackieControl):
             # This exact empty-target modified scroll worked in the owner's v0.1.2 test.
             self.application().view.scroll_view(direction, "", True)
             return True
+        if self._scrub_latched:
+            self._select_track(forward)
+            return True
         return False
+
+
+    def _install_send_mapping(self):
+        # Instance-local overrides, retaining stock strip assignments and feedback.
+        controller = getattr(self, "_MackieControl__channel_strip_controller", None)
+        prefix = "_ChannelStripController__"
+        names = ("send_parameter", "can_switch_to_prev_page", "can_switch_to_next_page",
+                 "switch_to_prev_page", "switch_to_next_page", "update_assignment_display")
+        if controller is None or not all(callable(getattr(controller, prefix+n, None)) for n in names):
+            print("Radikal SEND: stock controller layout not recognized; unchanged")
+            return
+        from MackieControl.consts import CSM_SENDS, g7_seg_led_conv_table
+        originals = {n: getattr(controller, prefix+n) for n in names}
+        def active():
+            return controller.assignment_mode() == CSM_SENDS
+        def count():
+            return len(self.song().return_tracks)
+        def parameter(strip_index, stack_index):
+            strips = getattr(controller, prefix+"channel_strips")
+            index = strip_index + stack_index
+            if not 0 <= index < len(strips):
+                return (None, None)
+            track = strips[index].assigned_track()
+            if not liveobj_valid(track):
+                return (None, None)
+            sends = track.mixer_device.sends
+            if count():
+                self._send_index = min(self._send_index, count()-1)
+            if 0 <= self._send_index < len(sends):
+                p = sends[self._send_index]
+                return (p, p.name)
+            return (None, None)
+        def prev():
+            return self._send_index > 0 if active() else originals["can_switch_to_prev_page"]()
+        def next_():
+            return self._send_index+1 < count() if active() else originals["can_switch_to_next_page"]()
+        def page(direction):
+            if not active():
+                return originals["switch_to_next_page" if direction > 0 else "switch_to_prev_page"]()
+            self._send_index = max(0, min(max(0,count()-1), self._send_index+direction))
+            controller.handle_assignment_switch_ids(SEND_NOTE, 127)
+        def display():
+            if not active():
+                return originals["update_assignment_display"]()
+            letter = chr(65+self._send_index) if self._send_index < 26 else " "
+            self.send_midi((_CC, 75, g7_seg_led_conv_table["S"]))
+            self.send_midi((_CC, 74, g7_seg_led_conv_table[letter]))
+        patches = dict(send_parameter=parameter, can_switch_to_prev_page=prev,
+                       can_switch_to_next_page=next_, switch_to_prev_page=lambda: page(-1),
+                       switch_to_next_page=lambda: page(1), update_assignment_display=display)
+        try:
+            for name, fn in patches.items():
+                setattr(controller, prefix+name, fn)
+                self._send_originals.append((prefix+name, originals[name]))
+        except (AttributeError, TypeError) as error:
+            for name, original in self._send_originals:
+                setattr(controller, name, original)
+            self._send_originals = []
+            print("Radikal SEND: override unavailable: %s" % error)
+            return
+        self._send_controller = controller
+        print("Radikal SEND: per-strip mapping installed")
+
+    def _select_track(self, forward):
+        song = self.song()
+        tracks = list(song.visible_tracks) + list(song.return_tracks)
+        if not tracks:
+            return
+        current = song.view.selected_track
+        if current not in tracks:
+            if current == song.master_track and not forward:
+                song.view.selected_track = tracks[-1]
+            return
+        index = tracks.index(current)
+        target = max(0, min(len(tracks)-1, index+(1 if forward else -1)))
+        song.view.selected_track = tracks[target]
+        controller = self._send_controller
+        if controller is not None:
+            prefix = "_ChannelStripController__"
+            returns = target >= len(song.visible_tracks)
+            if getattr(controller, prefix+"view_returns") != returns:
+                getattr(controller, prefix+"toggle_view_returns")()
+            local = target-len(song.visible_tracks) if returns else target
+            offset = getattr(controller, prefix+"strip_offset")()
+            width = len(getattr(controller, prefix+"channel_strips"))
+            if local < offset or local >= offset+width:
+                getattr(controller, prefix+"set_channel_offset")((local//width)*width)
+
+    def _resize_loop(self, grow):
+        song = self.song()
+        bar = 4.0*song.signature_numerator/song.signature_denominator
+        length = song.loop_length
+        if grow:
+            song.loop_length = length+bar
+        elif length > bar:
+            song.loop_length = max(bar, length-bar)
+
+    def _capture(self, automation):
+        song = self.song()
+        method = getattr(song, "capture_automation" if automation else "capture_midi", None)
+        if not callable(method):
+            print("Radikal Capture: requested API unavailable")
+            return
+        try:
+            if not automation and not getattr(song, "can_capture_midi", True):
+                return
+            method()
+            self._marker_flash_ticks = 5
+        except (RuntimeError, TypeError, ValueError) as error:
+            print("Radikal Capture: %s" % error)
+
+    def _loop_selection(self):
+        song = self.song()
+        clip = song.view.detail_clip
+        if not liveobj_valid(clip):
+            print("Radikal Loop: no selected clip; time selection API unavailable")
+            return
+        try:
+            if self._session_visible():
+                if clip.is_audio_clip and not clip.warping:
+                    print("Radikal Loop: unwarped audio not changed")
+                    return
+                clip.looping = True
+            elif getattr(clip, "is_arrangement_clip", False):
+                # No confirmed Arrangement range getter. Do not infer a range
+                # from the playhead or clip playback markers.
+                start = getattr(clip, "start_time", None)
+                end = getattr(clip, "end_time", None)
+                if start is not None and end is not None and end > start:
+                    song.loop_start = start
+                    song.loop_length = end-start
+                    song.loop = True
+                else:
+                    print("Radikal Loop: clip arrangement bounds unavailable")
+            else:
+                print("Radikal Loop: arrangement time selection unavailable")
+        except (RuntimeError, ValueError, TypeError) as error:
+            print("Radikal Loop: %s" % error)
 
     # --- Jog editing ---------------------------------------------------------
 
@@ -329,9 +530,9 @@ class Radikal_SAC2K(MackieControl):
     def _marker_led_state(self, note):
         song = self.song()
         if note == FROM_NOTE:
-            return song.punch_in
+            return song.punch_in or self._nav_flash[FROM_NOTE] > 0
         if note == TO_NOTE:
-            return song.punch_out
+            return song.punch_out or self._nav_flash[TO_NOTE] > 0
         if note == LOOP_NOTE:
             return song.loop
         return self._marker_flash_ticks > 0
@@ -343,6 +544,7 @@ class Radikal_SAC2K(MackieControl):
             self._marker_led_cache = states
             for note, state in zip((FROM_NOTE, STORE_NOTE, TO_NOTE, LOOP_NOTE), states):
                 self.send_midi((_NOTE_ON, note, _LED_ON if state else _LED_OFF))
+                # Stock Mackie LED address; physical SAC-2K routing still needs verification.
 
     def _record_active(self):
         song = self.song()
