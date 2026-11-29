@@ -51,6 +51,10 @@ namespace
         { "tb_resonance", "RESONANCE", false, 4 }, { "tb_presence", "PRESENCE", false, 5 },
         { "tb_response", "RESPONSE", false, 6 }, { "tb_smoothing", "SMOOTHING", false, 7 } }};
     constexpr int kTuningTop = 451;
+    constexpr std::array<const char*, 12> artCaptions {
+        "R RES", "TRILL", "TRILL SENS", "PUNCH", "BODY", "SNAP", "DECAY",
+        "COLOUR", "BLEND", "MID FRIC", "SIBILANCE", "SENS" };
+    constexpr int kArtPitch = 74;
     constexpr std::array<const char*, 10> wahCaptions {
         "SENS", "ATTACK", "RELEASE", "SWEEP", "MOUTH", "SMOOTH", "RESON", "SIZE", "WET", "DRY" };
 
@@ -350,6 +354,50 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
         }
     }
 
+    for (size_t i = 0; i < artControls.size(); ++i)
+    {
+        const auto engine = i < 12 ? LPCVoiceLabProcessor::VoiceMode::talkBox : LPCVoiceLabProcessor::VoiceMode::nuVo;
+        const auto& spec = LPCVoiceLabProcessor::articulation[i % 12];
+        const auto id = LPCVoiceLabProcessor::artId (engine, spec.key);
+        auto& slider = artControls[i];
+        slider.setLookAndFeel (&skin);
+        slider.setComponentID (id);
+        slider.setName (processor.apvts.getParameter (id)->getName (64));
+        slider.setTitle (slider.getName());
+        slider.setDescription (spec.unit);
+        slider.setSliderStyle (juce::Slider::LinearVertical);
+        slider.setTextBoxStyle (juce::Slider::TextBoxAbove, false, 64, 34);
+        slider.setColour (juce::Slider::textBoxTextColourId, paper);
+        slider.setColour (juce::Slider::textBoxBackgroundColourId, ink);
+        slider.setColour (juce::Slider::textBoxOutlineColourId, red.withAlpha (0.75f));
+        addChildComponent (slider);
+        artAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>
+            (processor.apvts, id, slider);
+        slider.textFromValueFunction = [] (double value) { return juce::String (value, std::abs (value) >= 100.0 ? 0 : 1); };
+        slider.valueFromTextFunction = [] (const juce::String& input) { return input.getDoubleValue(); };
+        slider.updateText();
+    }
+    for (size_t e = 0; e < 2; ++e)
+    {
+        const auto id = LPCVoiceLabProcessor::artId (e == 0 ? LPCVoiceLabProcessor::VoiceMode::talkBox
+                                                            : LPCVoiceLabProcessor::VoiceMode::nuVo, "src");
+        artSource[e].setComponentID (id);
+        artSource[e].setTitle (processor.apvts.getParameter (id)->getName (64));
+        artSource[e].addItemList ({ "MIC", "WHITE", "PINK", "HYBRID" }, 1);
+        addChildComponent (artSource[e]);
+        artSourceAttachments[e] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>
+            (processor.apvts, id, artSource[e]);
+    }
+    resetArticulation.setComponentID ("art_reset");
+    resetArticulation.setTitle ("Reset articulation of the selected engine");
+    resetArticulation.onClick = [this] { processor.resetArticulation (processor.getVoiceMode()); };
+    addChildComponent (resetArticulation);
+    artButton.setComponentID ("art");
+    artButton.setTitle ("Articulation");
+    artButton.setClickingTogglesState (true);
+    artButton.onClick = [this] { setArticulationOpen (artButton.getToggleState()); };
+    addAndMakeVisible (artButton);
+
     resetTuning.setComponentID ("tuning_reset");
     resetTuning.setTitle ("Reset tuning of the selected engine");
     resetTuning.onClick = [this] { processor.resetTuning (processor.getVoiceMode()); };
@@ -452,6 +500,8 @@ LPCVoiceLabEditor::~LPCVoiceLabEditor()
     for (auto& slider : tuningControls)
         slider.setLookAndFeel (nullptr);
     for (auto& slider : wahControls)
+        slider.setLookAndFeel (nullptr);
+    for (auto& slider : artControls)
         slider.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
@@ -614,7 +664,7 @@ void LPCVoiceLabEditor::refreshVoiceModeDisplay()
     nuWahButton.setToggleState (isWah, juce::dontSendNotification);
     for (auto& slider : controls) slider.setVisible (! isWah);
     for (auto& slider : wahControls) slider.setVisible (isWah);
-    for (auto* c : std::initializer_list<juce::Component*> { &orderChoice, &unvoicedToggle, &retroToggle, &advButton })
+    for (auto* c : std::initializer_list<juce::Component*> { &orderChoice, &unvoicedToggle, &retroToggle, &advButton, &artButton })
         c->setVisible (! isWah);
     for (auto* c : std::initializer_list<juce::Component*> { &manualToggle, &reverseToggle, &naturalToggle })
         c->setVisible (isWah);
@@ -623,6 +673,16 @@ void LPCVoiceLabEditor::refreshVoiceModeDisplay()
         setAdvancedOpen (false);   // NuWah has no LPC tuning; calls back here
         return;
     }
+    if (isWah && articulationOpen)
+    {
+        setArticulationOpen (false);   // NuWah is unchanged in 0.6.1
+        return;
+    }
+    for (size_t i = 0; i < artControls.size(); ++i)
+        artControls[i].setVisible (articulationOpen && (i >= 12) == isNuVo);
+    artSource[0].setVisible (articulationOpen && ! isNuVo);
+    artSource[1].setVisible (articulationOpen && isNuVo);
+    resetArticulation.setVisible (articulationOpen);
     for (size_t i = 0; i < tuningControls.size(); ++i)
         tuningControls[i].setVisible (advancedOpen && tuningSlots[i].nuVo == isNuVo);
     resetTuning.setVisible (advancedOpen);
@@ -632,8 +692,20 @@ void LPCVoiceLabEditor::refreshVoiceModeDisplay()
 void LPCVoiceLabEditor::setAdvancedOpen (bool open)
 {
     advancedOpen = open;
+    if (open) articulationOpen = false;
     advButton.setToggleState (open, juce::dontSendNotification);
-    setSize (getWidth(), open ? 745 : 480);
+    artButton.setToggleState (articulationOpen, juce::dontSendNotification);
+    setSize (getWidth(), advancedOpen || articulationOpen ? 745 : 480);
+    refreshVoiceModeDisplay();
+}
+
+void LPCVoiceLabEditor::setArticulationOpen (bool open)
+{
+    articulationOpen = open;
+    if (open) advancedOpen = false;
+    artButton.setToggleState (open, juce::dontSendNotification);
+    advButton.setToggleState (advancedOpen, juce::dontSendNotification);
+    setSize (getWidth(), advancedOpen || articulationOpen ? 745 : 480);
     refreshVoiceModeDisplay();
 }
 
@@ -678,7 +750,7 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
     const bool isWah = mode == LPCVoiceLabProcessor::VoiceMode::nuWah;
     label (g, isWah ? "INSTRUMENT VOWELS  /  EXPERIMENTAL"
                     : mode == LPCVoiceLabProcessor::VoiceMode::nuVo ? "FULL-RATE LPC" : "HALF-RATE LPC",
-           { 486, 105, 240, 34 }, 11.0f, muted);
+           { 546, 105, 186, 34 }, 11.0f, muted);
     meter (g, "VOICE", 85, processor.meterVoice.load (std::memory_order_relaxed));
     meter (g, "CARRIER", 103, processor.meterCarrier.load (std::memory_order_relaxed));
     meter (g, "OUTPUT", 121, processor.meterOutput.load (std::memory_order_relaxed));
@@ -723,11 +795,38 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
         }
     }
 
+    if (articulationOpen)
+    {
+        const bool isNuVo = processor.getVoiceMode() == LPCVoiceLabProcessor::VoiceMode::nuVo;
+        g.setColour (rim);
+        g.drawHorizontalLine (kTuningTop, 0.0f, (float) getWidth());
+        label (g, isNuVo ? "ARTICULATION  /  NUVO" : "ARTICULATION  /  TALKBOX",
+               { 38, kTuningTop + 8, 400, 20 }, 12.0f, muted);
+        label (g, "PLOSIVES", { 27 + 3 * kArtPitch, 461, 4 * kArtPitch, 18 }, 11.0f, muted, juce::Justification::centred);
+        label (g, "FRICATIVES  /  NOISE", { 27 + 7 * kArtPitch, 461, 5 * kArtPitch, 18 }, 11.0f, muted, juce::Justification::centred);
+        for (size_t i = 0; i < artCaptions.size(); ++i)
+        {
+            const int x = 27 + (int) i * kArtPitch;
+            label (g, artCaptions[i], { x - 4, 678, kArtPitch + 2, 20 }, 11.0f, paper,
+                   juce::Justification::centred, juce::Font::bold);
+            label (g, LPCVoiceLabProcessor::articulation[i].unit, { x, 697, kArtPitch - 2, 15 }, 11.0f, muted,
+                   juce::Justification::centred);
+            if (i == 2 || i == 6)
+            {
+                g.setColour (rim);
+                g.drawVerticalLine (x + kArtPitch - 1, 484.0f, 712.0f);
+            }
+        }
+        label (g, "FRICATIVE SOURCE", { 924, 528, 158, 20 }, 11.0f, muted);
+        label (g, "Fricative controls act on the UNVOICED passthrough.", { 924, 600, 160, 60 }, 10.0f, muted,
+               juce::Justification::topLeft);
+    }
+
     g.setColour (ink);
     g.fillRect (0, kFooterTop, getWidth(), getHeight() - kFooterTop);
     g.setColour (rim);
     g.drawHorizontalLine (kFooterTop, 0.0f, (float) getWidth());
-    label (g, "ALPHA 0.6.0", { 929, kFooterTop + 1, 158, 27 }, 12.0f, muted,
+    label (g, "ALPHA 0.6.1", { 929, kFooterTop + 1, 158, 27 }, 12.0f, muted,
            juce::Justification::centredRight);
 }
 
@@ -741,6 +840,11 @@ void LPCVoiceLabEditor::resized()
     for (size_t i = 0; i < tuningControls.size(); ++i)
         tuningControls[i].setBounds (27 + tuningSlots[i].slot * 86, 484, 84, 190);
     resetTuning.setBounds (923, 484, 158, 33);
+    for (size_t i = 0; i < artControls.size(); ++i)
+        artControls[i].setBounds (27 + (int) (i % 12) * kArtPitch, 484, kArtPitch - 2, 190);
+    resetArticulation.setBounds (923, 484, 158, 33);
+    for (auto& box : artSource) box.setBounds (923, 550, 158, 33);
+    artButton.setBounds (480, 105, 56, 34);
     nuWahButton.setBounds (294, 105, 116, 34);
     advButton.setBounds (418, 105, 56, 34);
     for (size_t i = 0; i < wahControls.size(); ++i)

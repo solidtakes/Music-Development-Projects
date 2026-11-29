@@ -55,7 +55,18 @@ private:
     juce::TextButton advButton { "ADV" };
     bool advancedOpen = false;
     void setAdvancedOpen (bool);
-    int footerTop() const noexcept { return advancedOpen ? 715 : 451; }
+    // Alpha 0.6.1 Articulation panel (ART): twelve TalkBox controls, twelve
+    // NuVo controls and each engine's Fricative Source. ADV and ART share the
+    // panel area, so only one is open at a time.
+    std::array<juce::Slider, 24> artControls;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 24> artAttachments;
+    std::array<juce::ComboBox, 2> artSource;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, 2> artSourceAttachments;
+    juce::TextButton artButton { "ART" };
+    juce::TextButton resetArticulation { "RESET ART" };
+    bool articulationOpen = false;
+    void setArticulationOpen (bool);
+    int footerTop() const noexcept { return advancedOpen || articulationOpen ? 715 : 451; }
     juce::ComboBox orderChoice;
     juce::TextButton talkBoxButton { "TALKBOX" };
     juce::TextButton nuVoButton { "NUVO" };

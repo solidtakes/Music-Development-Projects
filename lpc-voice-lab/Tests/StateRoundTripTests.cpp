@@ -74,7 +74,15 @@ const Values kNewValues {
     { "nuwah_sensitivity", 6.0f }, { "nuwah_attack", 4.0f }, { "nuwah_release", 300.0f }, { "nuwah_sweep", 70.0f },
     { "nuwah_mouth", 35.0f }, { "nuwah_smoothing", 50.0f }, { "nuwah_resonance", 80.0f }, { "nuwah_size", -2.0f },
     { "nuwah_wet", 75.0f }, { "nuwah_dry", 20.0f }, { "nuwah_manual", 1.0f }, { "nuwah_reverse", 1.0f },
-    { "nuwah_natural", 1.0f } };
+    { "nuwah_natural", 1.0f },
+    { "art_tb_rres", 40.0f }, { "art_tb_trill_depth", 150.0f }, { "art_tb_decay", 60.0f }, { "art_tb_src", 2.0f },
+    { "art_nv_punch", 120.0f }, { "art_nv_sib", -6.0f }, { "art_nv_colour", 80.0f }, { "art_nv_src", 3.0f },
+    { "art_nv_sens", 70.0f } };
+
+const Values kArtNeutral {
+    { "art_tb_rres", 0.0f }, { "art_tb_trill_depth", 0.0f }, { "art_tb_decay", 30.0f }, { "art_tb_src", 0.0f },
+    { "art_nv_punch", 0.0f }, { "art_nv_sib", 0.0f }, { "art_nv_colour", 50.0f }, { "art_nv_src", 0.0f },
+    { "art_nv_sens", 50.0f } };
 
 const Values kTalkBoxNeutral {
     { "tb_width", 50.0f }, { "tb_nasal", 0.0f }, { "tb_tilt", 0.0f }, { "tb_shift", 0.0f },
@@ -122,7 +130,8 @@ void parameterIdsUnchanged()
                         "tb_shift", "tb_resonance", "tb_presence", "tb_response", "tb_smoothing",
                         "nuwah_sensitivity", "nuwah_attack", "nuwah_release", "nuwah_sweep", "nuwah_mouth",
                         "nuwah_smoothing", "nuwah_resonance", "nuwah_size", "nuwah_wet", "nuwah_dry",
-                        "nuwah_manual", "nuwah_reverse", "nuwah_natural" };
+                        "nuwah_manual", "nuwah_reverse", "nuwah_natural",
+                        "art_tb_rres", "art_tb_trill_depth", "art_tb_trill_sens", "art_tb_punch", "art_tb_body", "art_tb_snap", "art_tb_decay", "art_tb_colour", "art_tb_blend", "art_tb_mid", "art_tb_sib", "art_tb_sens", "art_tb_src", "art_nv_rres", "art_nv_trill_depth", "art_nv_trill_sens", "art_nv_punch", "art_nv_body", "art_nv_snap", "art_nv_decay", "art_nv_colour", "art_nv_blend", "art_nv_mid", "art_nv_sib", "art_nv_sens", "art_nv_src" };
     const auto& params = p.getParameters();
     bool ok = params.size() == (int) std::size (ids);
     std::string detail = std::to_string (params.size()) + " params";
@@ -130,10 +139,10 @@ void parameterIdsUnchanged()
     {
         auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (params[i]);
         ok = withId != nullptr && withId->paramID == ids[i]
-            && withId->getVersionHint() == (i < 14 ? 1 : i == 14 ? 2 : i < 22 ? 3 : 4);
+            && withId->getVersionHint() == (i < 14 ? 1 : i == 14 ? 2 : i < 22 ? 3 : i < 45 ? 4 : 5);
         if (! ok) detail += ", mismatch at " + std::to_string (i);
     }
-    check (ok, "original, 0.5.4 and 0.6.0 (Advanced Tuning, NuWah) IDs in order", detail);
+    check (ok, "original, 0.5.4, 0.6.0 and 0.6.1 (Articulation) IDs in order", detail);
 }
 
 void legacyPresetDefaultsToTalkBox()
@@ -508,19 +517,25 @@ void captureEditor (const juce::File& directory)
     p.meterOutput.store (0.19f);
     check (directory.createDirectory().wasOk(), "create screenshot directory");
 
-    for (int shot = 0; shot < 5; ++shot)
+    for (int shot = 0; shot < 7; ++shot)
     {
-        const Mode mode = shot == 0 || shot == 3 ? Mode::talkBox : shot == 2 ? Mode::nuWah : Mode::nuVo;
+        const Mode mode = shot == 0 || shot == 3 || shot == 5 ? Mode::talkBox : shot == 2 ? Mode::nuWah : Mode::nuVo;
         p.setVoiceMode (mode, false);
         p.voiceModeChanged.dispatchPendingMessages();
-        if (auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv")); adv != nullptr && shot >= 3)
+        if (auto* art = dynamic_cast<juce::Button*> (editor->findChildWithID ("art")); art != nullptr && shot >= 5)
+        {
+            art->setToggleState (true, juce::dontSendNotification);
+            art->onClick();
+        }
+        else if (auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv")); adv != nullptr && shot >= 3)
         {
             adv->setToggleState (true, juce::dontSendNotification);
             adv->onClick();
         }
         const auto image = editor->createComponentSnapshot (editor->getLocalBounds());
         const char* files[] { "LPC-Vocoder-TalkBox.png", "LPC-Vocoder-NuVo.png", "LPC-Vocoder-NuWah.png",
-                              "LPC-Vocoder-TalkBox-ADV.png", "LPC-Vocoder-NuVo-ADV.png" };
+                              "LPC-Vocoder-TalkBox-ADV.png", "LPC-Vocoder-NuVo-ADV.png",
+                              "LPC-Vocoder-TalkBox-ART.png", "LPC-Vocoder-NuVo-ART.png" };
         const auto filename = files[shot];
         const auto file = directory.getChildFile (filename);
         juce::TemporaryFile temp (file);
@@ -753,6 +768,87 @@ void nuWahStateAndAudio()
     check (wahView && lpcView && follows, "editor swaps to NuWah controls; faders follow automation");
 }
 
+// Alpha 0.6.1 Articulation: legacy state is neutral, Reset ART touches only
+// the selected engine's articulation, the editor's ART panel follows the
+// engine, and one engine's articulation never changes the other's audio.
+void articulationStateAndEditor()
+{
+    {
+        LPCVoiceLabProcessor p;
+        setValues (p, kNewValues);
+        const bool restored = p.restoreStateXml (*parse (kLegacyPreset));
+        const auto bad = compareValues (p, kArtNeutral);
+        check (restored && bad.empty(), "pre-0.6.1 state restores neutral articulation", bad);
+    }
+    {
+        LPCVoiceLabProcessor p;
+        setValues (p, kNewValues);
+        p.resetArticulation (Mode::talkBox);
+        const auto bad = compareValues (p, { { "art_tb_rres", 0.0f }, { "art_tb_trill_depth", 0.0f },
+                                             { "art_tb_decay", 30.0f }, { "art_tb_src", 0.0f },
+                                             { "art_nv_punch", 120.0f }, { "art_nv_src", 3.0f },
+                                             { "tb_width", 20.0f }, { "nuvo_width", 72.0f } });
+        check (bad.empty(), "Reset ART resets only the selected engine's articulation", bad);
+    }
+
+    const auto render = [] (Mode mode, bool automateNuVoArt)
+    {
+        LPCVoiceLabProcessor p;
+        p.enableAllBuses();
+        p.setVoiceMode (mode, false);
+        p.prepareToPlay (48000, 256);
+        std::vector<float> out;
+        renderBlocks (p, 80, out, [&] (int b)
+        {
+            if (automateNuVoArt && b == 20)
+                setValues (p, { { "art_nv_punch", 200.0f }, { "art_nv_trill_depth", 200.0f }, { "art_nv_rres", 100.0f },
+                                { "art_nv_src", 1.0f }, { "art_nv_mid", 12.0f }, { "art_nv_sens", 100.0f } });
+        });
+        return out;
+    };
+    check (render (Mode::talkBox, false) == render (Mode::talkBox, true),
+           "NuVo articulation automation leaves TalkBox bit-identical");
+
+    LPCVoiceLabProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+    auto* art = dynamic_cast<juce::Button*> (editor->findChildWithID ("art"));
+    auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv"));
+    auto* tbRres = editor->findChildWithID ("art_tb_rres");
+    auto* nvRres = editor->findChildWithID ("art_nv_rres");
+    auto* nvSrc = editor->findChildWithID ("art_nv_src");
+    auto* reset = editor->findChildWithID ("art_reset");
+    const int closedHeight = editor->getHeight();
+    bool ok = art && adv && tbRres && nvRres && nvSrc && reset && ! tbRres->isVisible();
+    if (ok)
+    {
+        art->setToggleState (true, juce::dontSendNotification); art->onClick();
+        ok = tbRres->isVisible() && ! nvRres->isVisible() && reset->isVisible() && editor->getHeight() > closedHeight;
+        p.setVoiceMode (Mode::nuVo, false);
+        p.voiceModeChanged.dispatchPendingMessages();
+        ok = ok && nvRres->isVisible() && nvSrc->isVisible() && ! tbRres->isVisible();
+        adv->setToggleState (true, juce::dontSendNotification); adv->onClick();
+        ok = ok && ! nvRres->isVisible() && ! art->getToggleState();
+        art->setToggleState (true, juce::dontSendNotification); art->onClick();
+        ok = ok && nvRres->isVisible() && ! adv->getToggleState();
+        p.setVoiceMode (Mode::nuWah, false);
+        p.voiceModeChanged.dispatchPendingMessages();
+        ok = ok && ! nvRres->isVisible() && ! art->isVisible() && editor->getHeight() == closedHeight;
+    }
+    bool follows = true;
+    for (const auto& spec : LPCVoiceLabProcessor::articulation)
+        for (const auto engine : { Mode::talkBox, Mode::nuVo })
+        {
+            const auto id = LPCVoiceLabProcessor::artId (engine, spec.key);
+            auto* slider = dynamic_cast<juce::Slider*> (editor->findChildWithID (id));
+            auto* parameter = p.apvts.getParameter (id);
+            const float target = spec.min + 0.3f * (spec.max - spec.min);
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 (target));
+            follows = follows && slider != nullptr && std::abs (slider->getValue() - target) < 0.051
+                   && slider->isDoubleClickReturnEnabled();
+        }
+    check (ok && follows, "ART panel follows the engine, excludes ADV, hides in NuWah; faders follow automation");
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -780,6 +876,7 @@ int main (int argc, char** argv)
     editorControlsFollowState();
     nuVoTuningStateAndAutomation();
     nuWahStateAndAudio();
+    articulationStateAndEditor();
     if (argc == 3 && juce::String (argv[1]) == "--editor-screenshots")
         captureEditor (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
 

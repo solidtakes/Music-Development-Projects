@@ -124,6 +124,11 @@ if(TBX_BUILD_TESTS)
     target_include_directories(nuwah_tests PRIVATE Source)
     add_test(NAME nuwah_tests COMMAND nuwah_tests)
 
+    # Alpha 0.6.1 Articulation Lab: R / trill, plosives, fricative noise.
+    add_executable(articulation_tests Tests/ArticulationTests.cpp Source/TalkBoxCore.cpp)
+    target_include_directories(articulation_tests PRIVATE Source)
+    add_test(NAME articulation_tests COMMAND articulation_tests)
+
     # Needs JUCE: legacy and new preset XML round trips through the processor.
     juce_add_console_app(lpc_state_tests PRODUCT_NAME "LPC State Tests")
     target_sources(lpc_state_tests PRIVATE

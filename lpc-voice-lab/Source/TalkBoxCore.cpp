@@ -181,10 +181,10 @@ float Unvoiced::detect (float mono) noexcept
 
     if (latched)
     {
-        if (highEnergy < kUvFloor * 0.5f || highEnergy < kUvOffRatio * lowEnergy)
+        if (highEnergy < floorEnergy * 0.5f || highEnergy < offRatio * lowEnergy)
             latched = false;
     }
-    else if (highEnergy > kUvFloor && highEnergy > kUvOnRatio * lowEnergy)
+    else if (highEnergy > floorEnergy && highEnergy > onRatio * lowEnergy)
     {
         latched = true;
     }
@@ -301,6 +301,7 @@ void TalkBoxCore::prepare (double sampleRate)
 
     uv.prepare (srTrue);
     lowEnd.prepare (srTrue);
+    art.prepare (srTrue, uv.lookaheadSamples());
 
     reset();
 }
@@ -360,6 +361,8 @@ void TalkBoxCore::reset()
     fricTrim = fricTrimTarget;
     shapeAverageValid = false;
     previousOrder = 0;
+    rhoticScore = 0.0f;
+    art.reset();
 }
 
 void TalkBoxCore::buildLagWindow (float) noexcept
@@ -392,6 +395,7 @@ void TalkBoxCore::advanceTuning() noexcept
     step (tuning.shiftSemis, tuningTarget.shiftSemis, 1.0e-3f);
     step (tuning.resonance, tuningTarget.resonance, 1.0e-4f);
     step (tuning.presenceDb, tuningTarget.presenceDb, 1.0e-3f);
+    step (tuning.rhotic, tuningTarget.rhotic, 1.0e-4f);
     tuning.response = tuningTarget.response;
     tuning.smoothing = tuningTarget.smoothing;
 }
@@ -403,7 +407,7 @@ void TalkBoxCore::advanceTuning() noexcept
 // the autocorrelation stays positive definite and Durbin returns |k| < 1;
 // the existing 0.995 clamp still applies. Frame power is preserved, so the
 // controls change tone rather than level.
-void TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) noexcept
+bool TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) noexcept
 {
     constexpr int M = kEnvBins;
     float a[kNuVoOrdMax], t[kNuVoOrdMax], rr[kNuVoOrdMax];
@@ -440,6 +444,50 @@ void TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) no
         envLog[(size_t) b] = logGain - std::log (std::max (re * re + im * im, 1.0e-30f));
     }
 
+    // Alpha 0.6.1 R Resonance. English R is marked by F3 dropping towards F2
+    // (about 1.6-2.0 kHz, F3-F2 under ~800 Hz), unlike any plain vowel. The
+    // first three prominent peaks of this frame's envelope give a rhotic
+    // likelihood; only in proportion to it is F3 pulled further down towards
+    // F2 and given extra prominence. Non-rhotic vowels are left alone.
+    const float binHz = 0.5f * lpcRate / (float) M;
+    float rAmount = 0.0f, f2 = 0.0f, f3 = 0.0f, f3t = 0.0f, fEnd = 0.0f;
+    if (tuning.rhotic > 0.0f)
+    {
+        float peaks[3];
+        int count = 0;
+        const int span = std::max (1, (int) (150.0f / binHz));
+        const int lo = std::max (span, (int) (200.0f / binHz)), hi = std::min (M - span, (int) (4200.0f / binHz));
+        for (int b = lo; b <= hi && count < 3; ++b)
+        {
+            const float v = envLog[(size_t) b];
+            float lowest = v;
+            bool isPeak = v > envLog[(size_t) b - 1] && v >= envLog[(size_t) b + 1];
+            for (int j = b - span; isPeak && j <= b + span; ++j)
+            {
+                isPeak = envLog[(size_t) j] <= v;
+                lowest = std::min (lowest, envLog[(size_t) j]);
+            }
+            if (isPeak && v - lowest > 0.5f) { peaks[count++] = (float) b * binHz; b += span; }
+        }
+        float score = 0.0f;
+        if (count == 3)
+        {
+            f2 = peaks[1]; f3 = peaks[2];
+            score = std::clamp ((2400.0f - f3) / 500.0f, 0.0f, 1.0f)
+                  * std::clamp ((1000.0f - (f3 - f2)) / 400.0f, 0.0f, 1.0f);
+        }
+        rhoticScore += 0.5f * (score - rhoticScore);
+        rAmount = count == 3 ? tuning.rhotic * rhoticScore : 0.0f;
+        if (rAmount > 1.0e-3f)
+        {
+            f3t = std::max (f2 + 120.0f, f3 - rAmount * (0.5f * (f3 - f2) + 150.0f));
+            fEnd = std::max (f3 + 300.0f, std::min (4500.0f, 0.45f * lpcRate));
+        }
+        else rAmount = 0.0f;
+    }
+    if (! reshapeActive() && rAmount <= 0.0f)
+        return false;   // nothing to change: keep the plain fit untouched
+
     // Formant shift resamples the envelope in frequency; the carrier is untouched.
     const float ratio = std::exp2 (tuning.shiftSemis / 12.0f);
     const float beta = std::exp2 (2.0f * (tuning.resonance - 0.5f));
@@ -449,7 +497,6 @@ void TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) no
         || tuning.presenceDb != eqBuilt.presenceDb)
     {
         const float ln10over10 = 0.230258509f;
-        const float binHz = 0.5f * lpcRate / (float) M;
         for (int b = 0; b <= M; ++b)
         {
             const float hz = std::max ((float) b * binHz, 50.0f);
@@ -466,7 +513,17 @@ void TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) no
     float peak = -1.0e30f;
     for (int b = 0; b <= M; ++b)
     {
-        const float source = (float) b / ratio;
+        float source = (float) b / ratio;
+        if (rAmount > 0.0f)
+        {
+            // Piecewise-linear warp: F2 fixed, F3 moved down to f3t, the
+            // region above stretched back to fEnd so nothing else moves.
+            const float f = (float) b * binHz;
+            float from = f;
+            if (f > f2 && f <= f3t) from = f2 + (f - f2) * (f3 - f2) / (f3t - f2);
+            else if (f > f3t && f < fEnd) from = f3 + (f - f3t) * (fEnd - f3) / (fEnd - f3t);
+            source = from / binHz / ratio;
+        }
         float v;
         if (source >= (float) M) v = envLog[(size_t) M];
         else
@@ -476,6 +533,11 @@ void TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) no
             v = envLog[(size_t) i0] + frac * (envLog[(size_t) i0 + 1] - envLog[(size_t) i0]);
         }
         v *= beta;  // Resonance scales the peak-to-valley contrast in dB
+        if (rAmount > 0.0f)
+        {
+            const float d = std::log2 (std::max ((float) b * binHz, 50.0f) / f3t) / 0.15f;
+            v += rAmount * 1.38f * std::exp (-0.5f * d * d);   // up to +6 dB on the lowered F3
+        }
 
         v += envEq[(size_t) b];
         envTmp[(size_t) b] = v;
@@ -496,12 +558,13 @@ void TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) no
         }
         rr[m] = sum;
     }
-    if (! (rr[0] > 0.0f) || ! std::isfinite (rr[0])) return;  // keep the plain fit
+    if (! (rr[0] > 0.0f) || ! std::isfinite (rr[0])) return false;  // keep the plain fit
 
     const float scale = r[0] / rr[0];
     for (int m = 0; m <= o; ++m) rr[m] *= scale;
     rr[0] *= 1.0015f;
     lpcDurbin<true> (rr, o, k, g);
+    return true;
 }
 
 void TalkBoxCore::setParams (const Params& p)
@@ -547,6 +610,9 @@ void TalkBoxCore::setParams (const Params& p)
         tuningTarget.presenceDb = clampFinite (nv ? p.nuVoPresenceDb : p.tbPresenceDb, -12.0f, 12.0f, 0.0f);
         tuningTarget.response   = clampFinite (nv ? p.nuVoResponse : p.tbResponse, 0.0f, 1.0f, 1.0f);
         tuningTarget.smoothing  = clampFinite (nv ? p.nuVoSmoothing : p.tbSmoothing, 0.0f, 1.0f, 0.0f);
+        art.setParams (nv ? p.nuVoArt : p.tbArt);
+        tuningTarget.rhotic = art.params().rResonance;
+        uv.setSensitivity (art.params().sensitivity);
     }
 
     const bool wantUnvoiced = p.unvoiced;
@@ -589,6 +655,9 @@ void TalkBoxCore::processProfile (const float* inL, const float* inR,
     float e = emphasis;
     float localFx = fx;
     const float h0 = 0.3f, h1 = 0.77f;
+    // Alpha 0.6.1 Articulation: skipped entirely while neutral.
+    const bool artT = art.temporalRunning();
+    const bool artF = unvoicedOn && art.fricativeRunning();
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -604,6 +673,9 @@ void TalkBoxCore::processProfile (const float* inL, const float* inR,
         // modulator, and a carrier actually sounding to be replaced. Both are
         // measured on the live signal, so the gate leads the delayed audio it
         // is applied to by the lookahead.
+        if (artT)
+            art.analyseLive (modLive);
+
         float gate = 0.0f;
         if (unvoicedOn)
             gate = uv.detect (modLive) * uv.carrierGate (carLive * carLive);
@@ -620,12 +692,15 @@ void TalkBoxCore::processProfile (const float* inL, const float* inR,
         const float o = (unvoicedOn || fixedLookahead) ? modDelayed : modLive;
         float x = (unvoicedOn || fixedLookahead) ? carDelayed : carLive;
         const float dr = o;
+        if (artT)
+            art.analyseDelayed (o);
 
         float passSample = 0.0f;
         float duck = 1.0f;
         if (unvoicedOn)
         {
-            passSample = uv.band (o) * gate * passGain;
+            const float band = uv.band (o);
+            passSample = artF ? art.fricative (band * gate) * passGain : band * gate * passGain;
             if constexpr (fullRate)
             {
                 fricTrim += fricTrimCoef * (fricTrimTarget - fricTrim);
@@ -685,8 +760,25 @@ void TalkBoxCore::processProfile (const float* inL, const float* inR,
         if (lowEndOn)
             lpcOut = lowEnd.process (lpcOut);
 
+        float snapSample = 0.0f;
+        if (artT)
+        {
+            lpcOut = art.shapeVoiced (lpcOut);
+            snapSample = art.snap (o);
+        }
+
         float out;
-        if constexpr (fullRate)
+        if (artT || artF)
+        {
+            // Articulation can exaggerate: the same soft ceiling NuVo uses
+            // keeps bursts and noise inside headroom on both engines.
+            float effect = lpcOut * duck + passSample + snapSample;
+            if (! std::isfinite (effect)) effect = 0.0f;
+            if (std::abs (effect) > 3.0f)
+                effect = std::copysign (3.0f + std::tanh (std::abs (effect) - 3.0f), effect);
+            out = wet * effect + dry * dr;
+        }
+        else if constexpr (fullRate)
         {
             float effect = lpcOut * duck + passSample;
             if (! std::isfinite (effect)) effect = 0.0f;
@@ -772,7 +864,7 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
 
     lpcDurbin<fullRate> (r, o, k, &G);  // calc reflection coeffs
     {
-        if (G > 0.0f && reshapeActive())
+        if (G > 0.0f && (reshapeActive() || tuning.rhotic > 0.0f))
         {
             // Keep the 0.5.3 fit to measure against: tuning changes timbre,
             // not level. Both lattices are driven by this frame's own carrier
@@ -780,8 +872,9 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
             float original[maxOrder];
             for (i = 1; i <= o; i++) original[i] = std::clamp (k[i], -0.995f, 0.995f);
             const float originalGain = G;
-            reshapeEnvelope (r, o, k, &G);
-            for (i = 1; i <= o; i++) k[i] = std::clamp (k[i], -0.995f, 0.995f);
+            const bool changed = reshapeEnvelope (r, o, k, &G);
+            if (changed)
+                for (i = 1; i <= o; i++) k[i] = std::clamp (k[i], -0.995f, 0.995f);
             const auto energy = [&] (const float* kk, float gain)
             {
                 double sum = 0.0;
@@ -799,10 +892,13 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
                 }
                 return sum;
             };
-            const double before = energy (original, originalGain), after = energy (k, G);
-            if (before > 0.0 && after > 0.0 && std::isfinite (after))
-                G *= (float) std::clamp (std::sqrt (before / after), 1.0 / 16.0, 16.0);
-            for (j = 0; j <= o; j++) z[j] = 0.0f;
+            if (changed)
+            {
+                const double before = energy (original, originalGain), after = energy (k, G);
+                if (before > 0.0 && after > 0.0 && std::isfinite (after))
+                    G *= (float) std::clamp (std::sqrt (before / after), 1.0 / 16.0, 16.0);
+                for (j = 0; j <= o; j++) z[j] = 0.0f;
+            }
         }
     }
     // Full-rate prediction and the one-sample difference have a quieter

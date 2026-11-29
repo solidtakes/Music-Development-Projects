@@ -18,6 +18,8 @@
 #include <cstring>
 #include <vector>
 
+#include "ArticulationCore.h"
+
 namespace mdatb
 {
 
@@ -217,12 +219,21 @@ public:
 
     bool running = false;  // feature state the audio thread last saw
 
+    /** Alpha 0.6.1 Articulation Sensitivity, 0..1. 0.5 keeps the fixed
+        thresholds exactly; higher opens the gate on weaker fricatives. */
+    void setSensitivity (float s) noexcept
+    {
+        const float scale = std::exp2 (-6.0f * (s - 0.5f));   // x8 .. x1/8
+        onRatio = kUvOnRatio * scale; offRatio = kUvOffRatio * scale; floorEnergy = kUvFloor * scale;
+    }
+
 private:
     Biquad low;                 // voiced band lowpass, detector
     Biquad high[2];             // sibilant band highpass sections, detector
     Biquad pass[2];             // the same cascade, passthrough path
     float lowEnergy = 0.0f, highEnergy = 0.0f;
     float bandCoef = 0.0f, attackCoef = 0.0f, releaseCoef = 0.0f;
+    float onRatio = kUvOnRatio, offRatio = kUvOffRatio, floorEnergy = kUvFloor;
     float gate = 0.0f;
     unsigned int holdSamples = 0, holdCounter = 0;
     bool latched = false;
@@ -277,6 +288,10 @@ public:
               tbResonance = 0.5f, tbPresenceDb = 0.0f;
         float tbResponse = 1.0f, nuVoResponse = 1.0f;     // 1 = adapt every frame (original)
         float tbSmoothing = 0.0f, nuVoSmoothing = 0.0f;   // 0 = fixed coefficients per frame
+
+        // Alpha 0.6.1 Articulation, one set per engine. Defaults are neutral
+        // and leave the 0.6.0 signal path untouched.
+        ArticulationParams tbArt, nuVoArt;
     };
 
     void prepare (double sampleRate);
@@ -324,12 +339,20 @@ private:
         float width = 0.5f, nasalDb = 0.0f, tiltDbOct = 0.0f, shiftSemis = 0.0f,
               resonance = 0.5f, presenceDb = 0.0f;
         float response = 1.0f, smoothing = 0.0f;
+        float rhotic = 0.0f;   // Alpha 0.6.1 R Resonance
     };
     static constexpr int kEnvBins = 512;   // envelope grid on 0..Nyquist
     void advanceTuning() noexcept;
     void buildLagWindow (float width) noexcept;
     bool reshapeActive() const noexcept;
-    void reshapeEnvelope (const float* r, int o, float* k, float* g) noexcept;
+    bool reshapeEnvelope (const float* r, int o, float* k, float* g) noexcept;
+    float rhoticScore = 0.0f;   // per-frame rhotic likelihood of the plain fit, smoothed
+    Articulation art;
+public:
+    /** Test hooks. */
+    float rhoticLikelihood() const noexcept { return rhoticScore; }
+    const Articulation& articulation() const noexcept { return art; }
+private:
     Tuning tuningTarget, tuning;
     float fricTrimTarget = 1.0f, fricTrim = 1.0f, fricTrimCoef = 0.0f;
     std::vector<float> envCos, envSin, envLog, envTmp, envEq;

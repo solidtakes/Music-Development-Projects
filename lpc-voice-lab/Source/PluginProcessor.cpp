@@ -125,6 +125,26 @@ LPCVoiceLabProcessor::createParameterLayout()
     for (const auto& [id, name] : LPCVoiceLabProcessor::nuWahSwitch)
         layout.add (std::make_unique<AudioParameterBool> (ParameterID { id, 4 }, name, false));
 
+    // Alpha 0.6.1 Articulation, appended after every earlier ID: TalkBox set,
+    // then NuVo set.
+    for (const auto engine : { VoiceMode::talkBox, VoiceMode::nuVo })
+    {
+        const String engineName (engine == VoiceMode::nuVo ? "NuVo " : "TalkBox ");
+        for (const auto& spec : LPCVoiceLabProcessor::articulation)
+        {
+            const String unit (spec.unit);
+            layout.add (std::make_unique<AudioParameterFloat> (
+                ParameterID { LPCVoiceLabProcessor::artId (engine, spec.key), 5 }, engineName + spec.name,
+                NormalisableRange<float> { spec.min, spec.max, 0.1f }, spec.def,
+                AudioParameterFloatAttributes()
+                    .withLabel (unit)
+                    .withStringFromValueFunction ([unit] (float v, int) { return String (v, 1) + " " + unit; })));
+        }
+        layout.add (std::make_unique<AudioParameterChoice> (
+            ParameterID { LPCVoiceLabProcessor::artId (engine, "src"), 5 }, engineName + "Fricative Source",
+            StringArray { "Mic", "White", "Pink", "Hybrid" }, 0));
+    }
+
     return layout;
 }
 
@@ -158,6 +178,13 @@ LPCVoiceLabProcessor::LPCVoiceLabProcessor()
         pWah[i] = apvts.getRawParameterValue (nuWahFloat[i].id);
     for (size_t i = 0; i < nuWahSwitch.size(); ++i)
         pWahSwitch[i] = apvts.getRawParameterValue (nuWahSwitch[i].first);
+    for (size_t i = 0; i < articulation.size(); ++i)
+    {
+        pArtTb[i] = apvts.getRawParameterValue (artId (VoiceMode::talkBox, articulation[i].key));
+        pArtNv[i] = apvts.getRawParameterValue (artId (VoiceMode::nuVo, articulation[i].key));
+    }
+    pArtTb[12] = apvts.getRawParameterValue (artId (VoiceMode::talkBox, "src"));
+    pArtNv[12] = apvts.getRawParameterValue (artId (VoiceMode::nuVo, "src"));
 }
 
 //==============================================================================
@@ -266,6 +293,26 @@ void LPCVoiceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     p.tbPresenceDb    = pAdv[7]->load();
     p.tbResponse      = pAdv[8]->load() * 0.01f;
     p.tbSmoothing     = pAdv[9]->load() * 0.01f;
+    const auto readArt = [] (const std::array<std::atomic<float>*, 13>& a)
+    {
+        mdatb::ArticulationParams q;
+        q.rResonance       = a[0]->load() * 0.01f;
+        q.trillDepth       = a[1]->load() * 0.01f;
+        q.trillSensitivity = a[2]->load() * 0.01f;
+        q.plosivePunch     = a[3]->load() * 0.01f;
+        q.plosiveBody      = a[4]->load() * 0.01f;
+        q.plosiveSnap      = a[5]->load() * 0.01f;
+        q.plosiveDecayMs   = a[6]->load();
+        q.noiseColour      = a[7]->load() * 0.01f;
+        q.noiseBlend       = a[8]->load() * 0.01f;
+        q.midFricativeDb   = a[9]->load();
+        q.sibilanceDb      = a[10]->load();
+        q.sensitivity      = a[11]->load() * 0.01f;
+        q.fricativeSource  = juce::jlimit (0, 3, (int) std::lround (a[12]->load()));
+        return q;
+    };
+    p.tbArt   = readArt (pArtTb);
+    p.nuVoArt = readArt (pArtNv);
     if (bypassed)
     {
         // MDA raw Dry is 2 * dry^2; sqrt(0.5) gives unity voice.
@@ -428,6 +475,22 @@ void LPCVoiceLabProcessor::resetTuning (VoiceMode engine)
         if (juce::String (spec.id).startsWith (prefix)) reset (spec.id);
     for (const auto& spec : advancedTuning)
         if (juce::String (spec.id).startsWith (prefix)) reset (spec.id);
+}
+
+void LPCVoiceLabProcessor::resetArticulation (VoiceMode engine)
+{
+    if (engine == VoiceMode::nuWah) return;
+    const auto reset = [this] (const juce::String& id)
+    {
+        if (auto* parameter = apvts.getParameter (id))
+        {
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost (parameter->getDefaultValue());
+            parameter->endChangeGesture();
+        }
+    };
+    for (const auto& spec : articulation) reset (artId (engine, spec.key));
+    reset (artId (engine, "src"));
 }
 
 void LPCVoiceLabProcessor::applyFactoryPreset (int index)

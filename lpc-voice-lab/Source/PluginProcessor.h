@@ -100,6 +100,30 @@ public:
         { "nuwah_natural", "NuWah Natural" } }};
     const lpc::NuWahCore& nuWahForTests() const noexcept { return core.nuWahCore(); }
 
+    // Alpha 0.6.1 Articulation: one independent set per LPC engine, IDs
+    // "art_tb_<key>" and "art_nv_<key>", plus the Fricative Source choice
+    // "art_tb_src" / "art_nv_src". Defaults are neutral (0.6.0 output).
+    struct ArtSpec { const char* key; const char* name; float min, max, def; const char* unit; };
+    static constexpr std::array<ArtSpec, 12> articulation {{
+        { "rres",        "R Resonance",        0.0f, 100.0f,  0.0f, "%" },
+        { "trill_depth", "Trill Depth",        0.0f, 200.0f,  0.0f, "%" },
+        { "trill_sens",  "Trill Sensitivity",  0.0f, 100.0f, 50.0f, "%" },
+        { "punch",       "Plosive Punch",      0.0f, 200.0f,  0.0f, "%" },
+        { "body",        "Plosive Body",       0.0f, 100.0f,  0.0f, "%" },
+        { "snap",        "Plosive Snap",       0.0f, 100.0f,  0.0f, "%" },
+        { "decay",       "Plosive Decay",      5.0f, 120.0f, 30.0f, "ms" },
+        { "colour",      "Noise Colour",       0.0f, 100.0f, 50.0f, "%" },
+        { "blend",       "Noise Blend",        0.0f, 100.0f, 50.0f, "%" },
+        { "mid",         "Mid Fricative",    -12.0f,  12.0f,  0.0f, "dB" },
+        { "sib",         "High Sibilance",   -12.0f,  12.0f,  0.0f, "dB" },
+        { "sens",        "Articulation Sensitivity", 0.0f, 100.0f, 50.0f, "%" } }};
+    static juce::String artId (VoiceMode engine, const char* key)
+    {
+        return juce::String (engine == VoiceMode::nuVo ? "art_nv_" : "art_tb_") + key;
+    }
+    /** Every articulation control of one LPC engine back to neutral. */
+    void resetArticulation (VoiceMode engine);
+
     // UI-only: fires (asynchronously, on the message thread) whenever the
     // voice mode changes, including host session restores, so an open editor
     // can refresh its mode display. Independent of host notification.
@@ -137,6 +161,7 @@ private:
     std::array<std::atomic<float>*, 10> pAdv {};
     std::array<std::atomic<float>*, 10> pWah {};
     std::array<std::atomic<float>*, 3> pWahSwitch {};
+    std::array<std::atomic<float>*, 13> pArtTb {}, pArtNv {};   // 12 floats + source
 
     static constexpr int kChunkSize = 1024;
     std::array<float, kChunkSize> voiceScratch {};
