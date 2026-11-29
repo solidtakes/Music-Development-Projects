@@ -87,6 +87,8 @@ public:
         if (running[1]) nuVo.setParams (p);
     }
 
+    void setNuVoTracking (float amount) noexcept { nuVo.setTracking (amount); }
+
     int latencySamples() const noexcept { return talkBox.latencySamples(); }
 
     void process (const float* voice, const float* carrier,

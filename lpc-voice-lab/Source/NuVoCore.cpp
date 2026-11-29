@@ -53,6 +53,39 @@ void NuVoCore::prepare (double sampleRate)
     };
     configure (normal);
     configure (high);
+    const auto configureTracking = [this] (auto& bank)
+    {
+        const double top = std::clamp (sr * 0.4, 240.0, 11000.0);
+        const double ratio = std::pow (top / 120.0, 1.0 / (bank.size() - 1));
+        const double baseQ = std::clamp (1.0 / (ratio - 1.0), 1.0, 12.0);
+        double frequency = 120.0;
+        for (auto& band : bank)
+        {
+            const double w = 6.283185307179586 * frequency / sr;
+            // Broaden each section before cascading to maintain coverage
+            // between log-spaced bands, including near the top of the bank.
+            const double q = 0.70 * baseQ * std::sin (w) / w;
+            band.voice.configure (frequency, q, sr);
+            band.voiceSkirt.configure (frequency, q, sr);
+            band.carrier.configure (frequency, q, sr);
+            const double f2 = frequency * frequency;
+            const double presence = f2 / (f2 + 1500.0 * 1500.0)
+                                  * (5000.0 * 5000.0) / (f2 + 5000.0 * 5000.0);
+            // A mild bandwidth correction, voiced presence emphasis, and a
+            // high-band taper. Unlike a differentiator, noise above 6 kHz
+            // does not keep gaining weight.
+            const double compensation = std::clamp (std::pow (1000.0 / frequency, 0.10), 0.82, 1.15);
+            const double hiss = f2 / (6500.0 * 6500.0);
+            band.weight = compensation * (0.78 + 2.5 * presence)
+                        * (1.0 - 0.60 * (hiss * hiss) / (1 + hiss * hiss));
+            band.presence = 1.0 / (1.0 + f2 / (3200.0 * 3200.0));
+            frequency *= ratio;
+        }
+    };
+    configureTracking (trackingNormal);
+    configureTracking (trackingHigh);
+    trackingLength = std::max (1, (int) (0.020 * sr));
+    trackingQuality = -1.0f;
     uv.prepare ((float) sr);
     lowEnd.prepare ((float) sr);
     reset();
@@ -63,8 +96,35 @@ void NuVoCore::reset() noexcept
 {
     for (auto& band : normal) band.reset();
     for (auto& band : high) band.reset();
+    for (auto& band : trackingNormal) band.reset();
+    for (auto& band : trackingHigh) band.reset();
+    trackingMix = trackingTarget;
+    trackingRemaining = 0;
     uv.resetAll();
     lowEnd.reset();
+}
+
+void NuVoCore::TrackingBand::reset() noexcept
+{
+    voice.reset();
+    voiceSkirt.reset();
+    carrier.reset();
+    envelope = carrierSample = 0.0;
+}
+
+void NuVoCore::setTracking (float amount) noexcept
+{
+    amount = bounded (amount, 0, 1);
+    if (amount == trackingTarget)
+        return;
+    if (trackingMix == 0 && trackingTarget == 0)
+    {
+        for (auto& band : trackingNormal) band.reset();
+        for (auto& band : trackingHigh) band.reset();
+    }
+    trackingTarget = amount;
+    trackingRemaining = trackingLength;
+    trackingStep = (trackingTarget - trackingMix) / (float) trackingLength;
 }
 
 void NuVoCore::setParams (const Params& p) noexcept
@@ -73,6 +133,8 @@ void NuVoCore::setParams (const Params& p) noexcept
     {
         for (auto& band : normal) band.reset();
         for (auto& band : high) band.reset();
+        for (auto& band : trackingNormal) band.reset();
+        for (auto& band : trackingHigh) band.reset();
     }
     if (p.unvoiced != params.unvoiced) uv.reset();
     params = p;
@@ -84,7 +146,51 @@ void NuVoCore::setParams (const Params& p) noexcept
     // Higher Quality follows consonant envelopes faster; Order selects 16/32 bands.
     attack = 1.0 - std::exp (-1.0 / (sr * (0.008 - 0.006 * params.quality)));
     release = 1.0 - std::exp (-1.0 / (sr * (0.060 - 0.040 * params.quality)));
+    if (trackingQuality != params.quality)
+    {
+        trackingQuality = params.quality;
+        const auto setTiming = [this] (auto& bank)
+        {
+            for (auto& band : bank)
+            {
+                // Speed up voiced formants and low/mid plosive energy.
+                // High bands have a slower attack and no extra burst feed.
+                const double speed = 1.0 - band.presence;
+                const double up = 0.0003 + 0.0010 * (1.0 - trackingQuality) + 0.0018 * speed;
+                const double down = 0.009 + 0.010 * (1.0 - trackingQuality) + 0.007 * band.presence;
+                band.attack = 1.0 - std::exp (-1.0 / (sr * up));
+                band.release = 1.0 - std::exp (-1.0 / (sr * down));
+            }
+        };
+        setTiming (trackingNormal);
+        setTiming (trackingHigh);
+    }
     lowEndOn = lowEnd.setAmount (bounded (p.lowEnd, 0, 1));
+}
+
+template <size_t N>
+float NuVoCore::track (std::array<TrackingBand, N>& bank, float voice, float carrier) noexcept
+{
+    for (auto& band : bank)
+    {
+        const double magnitude = std::abs (band.voiceSkirt.process (band.voice.process (voice))) * band.weight;
+        band.envelope += (magnitude > band.envelope ? band.attack : band.release)
+                       * (magnitude - band.envelope);
+        if (band.envelope < 1.0e-20) band.envelope = 0;
+        // One synthesis section keeps adjacent carrier bands summing smoothly.
+        band.carrierSample = band.carrier.process (carrier);
+    }
+
+    double sum = 0;
+    for (size_t i = 0; i < N; ++i)
+    {
+        const double envelope = bank[i].envelope;
+        const double neighbour = (bank[i == 0 ? 1 : i - 1].envelope
+                                + bank[i == N - 1 ? N - 2 : i + 1].envelope) * 0.5;
+        const double contrast = std::max (0.28 * envelope, envelope - 0.37 * neighbour);
+        sum += bank[i].carrierSample * contrast;
+    }
+    return (float) (sum * 8.0);
 }
 
 void NuVoCore::process (const float* voice, const float* carrier,
@@ -113,10 +219,20 @@ void NuVoCore::process (const float* voice, const float* carrier,
             return (float) (sum * 8.0);
         };
         float effect = params.orderHigh ? synthesize (high) : synthesize (normal);
+        if (trackingRemaining > 0)
+            trackingMix = --trackingRemaining == 0 ? trackingTarget : trackingMix + trackingStep;
+        if (trackingMix > 0)
+        {
+            const float shaped = params.orderHigh ? track (trackingHigh, v, c) : track (trackingNormal, v, c);
+            effect = trackingMix < 1 ? effect + trackingMix * (shaped - effect) : shaped;
+        }
         if (lowEndOn) effect = lowEnd.process (effect);
         if (params.unvoiced)
+        {
+            const float pass = trackingMix > 0 ? fricativeGain * (1.0f - 0.35f * trackingMix) : fricativeGain;
             effect = effect * (1.0f - gate * (1.0f - mdatb::kUvDuck))
-                   + uv.band (v) * gate * fricativeGain;
+                   + uv.band (v) * gate * pass;
+        }
         // Bound the new wet path only. Dry keeps the original 2*dry^2 taper.
         effect = std::isfinite (effect) ? 4.0f * std::tanh (effect * 0.25f) : 0.0f;
         left[i] = right[i] = wet * effect + dry * v;

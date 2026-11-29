@@ -86,6 +86,7 @@ private:
     std::atomic<float>* pRetro    = nullptr;
     std::atomic<float>* pGrit     = nullptr;
     std::atomic<float>* pBandwidth = nullptr;
+    std::atomic<float>* pTracking = nullptr;
 
     static constexpr int kChunkSize = 1024;
     std::array<float, kChunkSize> voiceScratch {};

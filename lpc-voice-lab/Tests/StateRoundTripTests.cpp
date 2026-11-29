@@ -62,7 +62,8 @@ const Values kNewValues {
     { "wet", 0.8f }, { "dry", 0.1f }, { "quality", 0.2f }, { "order", 0.0f },
     { "unvoiced", 0.0f }, { "fricative", 4.0f }, { "lowend", 0.9f },
     { "micgain", -12.0f }, { "cargain", 6.0f }, { "outgain", -3.0f },
-    { "bypass", 1.0f }, { "retro", 0.0f }, { "grit", 0.75f }, { "bandwidth", 9000.0f } };
+    { "bypass", 1.0f }, { "retro", 0.0f }, { "grit", 0.75f }, { "bandwidth", 9000.0f },
+    { "tracking", 63.0f } };
 
 void setValues (LPCVoiceLabProcessor& p, const Values& values)
 {
@@ -94,26 +95,29 @@ void parameterIdsUnchanged()
 {
     LPCVoiceLabProcessor p;
     const char* ids[] { "wet", "dry", "quality", "order", "unvoiced", "fricative", "lowend",
-                        "micgain", "cargain", "outgain", "bypass", "retro", "grit", "bandwidth" };
+                        "micgain", "cargain", "outgain", "bypass", "retro", "grit", "bandwidth",
+                        "tracking" };
     const auto& params = p.getParameters();
-    bool ok = params.size() == 14;
+    bool ok = params.size() == 15;
     std::string detail = std::to_string (params.size()) + " params";
     for (int i = 0; ok && i < params.size(); ++i)
     {
         auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (params[i]);
-        ok = withId != nullptr && withId->paramID == ids[i] && withId->getVersionHint() == 1;
+        ok = withId != nullptr && withId->paramID == ids[i]
+            && withId->getVersionHint() == (i < 14 ? 1 : 2);
         if (! ok) detail += ", mismatch at " + std::to_string (i);
     }
-    check (ok, "all 14 Alpha 0.4 parameter IDs unchanged, in order", detail);
+    check (ok, "14 legacy parameter IDs unchanged, Tracking appended", detail);
 }
 
 void legacyPresetDefaultsToTalkBox()
 {
     LPCVoiceLabProcessor p;
+    setValues (p, kNewValues);
     p.setVoiceMode (Mode::nuVo);  // a NuVo session loading an old preset
     auto xml = parse (kLegacyPreset);
     const bool restored = xml != nullptr && p.restoreStateXml (*xml);
-    const auto bad = compareValues (p, kLegacyValues);
+    const auto bad = compareValues (p, kLegacyValues) + compareValues (p, { { "tracking", 0.0f } });
     check (restored && p.getVoiceMode() == Mode::talkBox && bad.empty(),
            "legacy preset restores params, selects TalkBox", bad);
 }
@@ -133,6 +137,20 @@ void legacyDawChunkDefaultsToTalkBox()
     const auto bad = compareValues (p, kLegacyValues);
     check (p.getVoiceMode() == Mode::talkBox && bad.empty(),
            "legacy DAW chunk restores params, selects TalkBox", bad);
+}
+
+void alpha051aNuVoRestoresWithoutTracking()
+{
+    LPCVoiceLabProcessor p;
+    setValues (p, kNewValues);
+    auto xml = parse (kLegacyPreset);
+    xml->setAttribute ("voiceMode", "NuVo");
+    juce::MemoryBlock chunk;
+    juce::AudioProcessor::copyXmlToBinary (*xml, chunk);
+    p.setStateInformation (chunk.getData(), (int) chunk.getSize());
+    const auto bad = compareValues (p, kLegacyValues) + compareValues (p, { { "tracking", 0.0f } });
+    check (p.getVoiceMode() == Mode::nuVo && bad.empty(),
+           "Alpha 0.5.1a NuVo session restores with Tracking at zero", bad);
 }
 
 void legacyPresetResavesAsTalkBox()
@@ -381,8 +399,11 @@ void editorFollowsModeChanges()
 void editorControlsFollowState()
 {
     LPCVoiceLabProcessor p;
+    p.setVoiceMode (Mode::nuVo, false);
     std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
-    for (const auto& entry : kLegacyValues)
+    auto values = kLegacyValues;
+    values.emplace ("tracking", 63.0f);
+    for (const auto& entry : values)
     {
         const auto& id = entry.first;
         const auto value = entry.second;
@@ -424,6 +445,7 @@ void captureEditor (const juce::File& directory)
     p.meterVoice.store (0.30f);
     p.meterCarrier.store (0.48f);
     p.meterOutput.store (0.19f);
+    setValues (p, { { "tracking", 75.0f } });
     check (directory.createDirectory().wasOk(), "create screenshot directory");
 
     for (const auto mode : { Mode::talkBox, Mode::nuVo })
@@ -453,6 +475,7 @@ int main (int argc, char** argv)
     parameterIdsUnchanged();
     legacyPresetDefaultsToTalkBox();
     legacyDawChunkDefaultsToTalkBox();
+    alpha051aNuVoRestoresWithoutTracking();
     legacyPresetResavesAsTalkBox();
     newPresetRoundTrips (Mode::nuVo, "NuVo", "NuVo");
     newPresetRoundTrips (Mode::talkBox, "TalkBox", "TalkBox");

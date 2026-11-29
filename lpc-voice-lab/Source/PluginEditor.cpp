@@ -141,7 +141,8 @@ GraphiteLook::GraphiteLook()
 juce::Slider::SliderLayout GraphiteLook::getSliderLayout (juce::Slider& slider)
 {
     auto layout = juce::LookAndFeel_V4::getSliderLayout (slider);
-    layout.sliderBounds.removeFromTop (34);
+    if (slider.getSliderStyle() == juce::Slider::LinearVertical)
+        layout.sliderBounds.removeFromTop (34);
     return layout;
 }
 
@@ -168,6 +169,20 @@ void GraphiteLook::drawLabel (juce::Graphics& g, juce::Label& display)
     g.drawRoundedRectangle (area.toFloat().reduced (0.5f), 3.0f, 1.0f);
     if (! display.isBeingEdited())
         drawDigits (g, display.getText(), area);
+}
+
+void GraphiteLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h,
+                                     float, float, float, juce::Slider& slider)
+{
+    const juce::Rectangle<int> area (x, y, w, h);
+    const juce::Graphics::ScopedSaveState save (g);
+    g.beginTransparencyLayer (slider.isEnabled() ? 1.0f : 0.45f);
+    g.setColour (juce::Colour (0xff100b0b));
+    g.fillRoundedRectangle (area.toFloat(), 3.0f);
+    g.setColour (slider.hasKeyboardFocus (false) || slider.isMouseOverOrDragging() ? red : darkRed);
+    g.drawRoundedRectangle (area.toFloat().reduced (0.5f), 3.0f, 1.0f);
+    drawDigits (g, juce::String (juce::roundToInt (slider.getValue())), area);
+    g.endTransparencyLayer();
 }
 
 void GraphiteLook::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h,
@@ -271,6 +286,17 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
         }
         slider.updateText();
     }
+
+    tracking.setComponentID ("tracking");
+    tracking.setTitle ("NuVo Tracking");
+    tracking.setDescription ("Drag to adjust NuVo Tracking. Double-click to reset.");
+    tracking.setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+    tracking.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+    tracking.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    tracking.setDoubleClickReturnValue (true, 0.0);
+    addAndMakeVisible (tracking);
+    trackingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>
+        (processor.apvts, "tracking", tracking);
 
     orderChoice.setName ("Order");
     orderChoice.setComponentID ("order");
@@ -510,6 +536,7 @@ void LPCVoiceLabEditor::refreshVoiceModeDisplay()
     const bool isNuVo = processor.getVoiceMode() == LPCVoiceLabProcessor::VoiceMode::nuVo;
     talkBoxButton.setToggleState (! isNuVo, juce::dontSendNotification);
     nuVoButton.setToggleState (isNuVo, juce::dontSendNotification);
+    tracking.setEnabled (isNuVo);
 }
 
 void LPCVoiceLabEditor::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -549,6 +576,8 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
     g.drawHorizontalLine (152, 36.0f, 1084.0f);
     label (g, "ENGINE", { 38, 83, 230, 19 }, 12.0f, muted);
     label (g, "EXPERIMENTAL", { 295, 105, 127, 34 }, 11.0f, muted);
+    label (g, "NUVO TRACKING", { 453, 83, 185, 19 }, 12.0f, muted);
+    label (g, "%", { 550, 105, 36, 34 }, 11.0f, muted);
     meter (g, "VOICE", 85, processor.meterVoice.load (std::memory_order_relaxed));
     meter (g, "CARRIER", 103, processor.meterCarrier.load (std::memory_order_relaxed));
     meter (g, "OUTPUT", 121, processor.meterOutput.load (std::memory_order_relaxed));
@@ -579,7 +608,7 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
     g.fillRect (0, 451, getWidth(), getHeight() - 451);
     g.setColour (rim);
     g.drawHorizontalLine (451, 0.0f, (float) getWidth());
-    label (g, "ALPHA 0.5.1a", { 929, 452, 158, 27 }, 12.0f, muted,
+    label (g, "ALPHA 0.5.2", { 929, 452, 158, 27 }, 12.0f, muted,
            juce::Justification::centredRight);
 }
 
@@ -593,6 +622,7 @@ void LPCVoiceLabEditor::resized()
 
     talkBoxButton.setBounds (38, 105, 124, 34);
     nuVoButton.setBounds (170, 105, 116, 34);
+    tracking.setBounds (453, 105, 91, 34);
 
     for (size_t i = 0; i < controls.size(); ++i)
         controls[i].setBounds (27 + (int) i * 86, 162, 84, 239);

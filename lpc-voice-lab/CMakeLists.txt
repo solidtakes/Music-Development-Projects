@@ -106,6 +106,11 @@ if(TBX_BUILD_TESTS)
     target_include_directories(voice_engine_tests PRIVATE Source)
     add_test(NAME voice_engine_tests COMMAND voice_engine_tests)
 
+    add_executable(nuvo_tracking_tests Tests/NuVoTrackingTests.cpp
+        Source/TalkBoxCore.cpp Source/NuVoCore.cpp)
+    target_include_directories(nuvo_tracking_tests PRIVATE Source)
+    add_test(NAME nuvo_tracking_tests COMMAND nuvo_tracking_tests)
+
     # Needs JUCE: legacy and new preset XML round trips through the processor.
     juce_add_console_app(lpc_state_tests PRODUCT_NAME "LPC State Tests")
     target_sources(lpc_state_tests PRIVATE

@@ -78,6 +78,10 @@ LPCVoiceLabProcessor::createParameterLayout()
     layout.add (std::make_unique<AudioParameterFloat> (
         ParameterID { "bandwidth", 1 }, "Bandwidth",
         NormalisableRange<float> { 1800.0f, 18000.0f, 50.0f, 0.5f }, 18000.0f));
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { "tracking", 2 }, "NuVo Tracking",
+        NormalisableRange<float> { 0.0f, 100.0f, 1.0f }, 0.0f,
+        AudioParameterFloatAttributes().withLabel ("%")));
 
     return layout;
 }
@@ -104,11 +108,13 @@ LPCVoiceLabProcessor::LPCVoiceLabProcessor()
     pRetro    = apvts.getRawParameterValue ("retro");
     pGrit     = apvts.getRawParameterValue ("grit");
     pBandwidth= apvts.getRawParameterValue ("bandwidth");
+    pTracking = apvts.getRawParameterValue ("tracking");
 }
 
 //==============================================================================
 void LPCVoiceLabProcessor::prepareToPlay (double sampleRate, int)
 {
+    core.setNuVoTracking (0.01f * pTracking->load());
     core.prepare (sampleRate);
     // Constant, declared before processing starts. Never change host PDC
     // from the audio callback when Unvoiced is toggled.
@@ -201,6 +207,7 @@ void LPCVoiceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         p.dry = 0.70710678118f;
     }
     core.setMode (getVoiceMode());
+    core.setNuVoTracking (0.01f * pTracking->load());
     core.setParams (p);
 
     // Fixed 25 ms latency was already declared in prepareToPlay.
@@ -298,9 +305,14 @@ bool LPCVoiceLabProcessor::restoreStateXml (const juce::XmlElement& xml, bool no
     if (! xml.hasTagName (apvts.state.getType())) return false;
     auto state = juce::ValueTree::fromXml (xml);
     if (! state.isValid()) return false;
-    // voiceMode lives in the atomic below, not in the parameter tree; keep the
-    // tree identical to what Alpha 0.4 stored so the two can never disagree.
     state.removeProperty ("voiceMode", nullptr);
+    if (! state.getChildWithProperty ("id", "tracking").isValid())
+    {
+        juce::ValueTree entry ("PARAM");
+        entry.setProperty ("id", "tracking", nullptr);
+        entry.setProperty ("value", 0.0f, nullptr);
+        state.appendChild (entry, nullptr);
+    }
     apvts.replaceState (state);
     // Legacy presets and unknown future modes always select the protected engine.
     setVoiceMode (xml.getStringAttribute ("voiceMode") == "NuVo" ? VoiceMode::nuVo : VoiceMode::talkBox,

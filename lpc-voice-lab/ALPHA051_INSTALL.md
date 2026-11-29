@@ -1,6 +1,8 @@
-# LPC VOCODER Alpha 0.5.1 installation and rollback
+# LPC VOCODER Alpha 0.5.2 installation and rollback
 
-The editor is branded **LPC VOCODER**. Hosts still list the plugin as **LPC Voice Lab**. The Alpha 0.4, 0.5 and 0.5.1 bundles share the same identifiers. Use only one copy of each plugin format in the folders your host scans.
+The editor is branded **LPC VOCODER**. Hosts still list the plugin as **LPC Voice Lab**. The Alpha 0.4, 0.5, 0.5.1 and 0.5.2 bundles share the same identifiers. Use only one copy of each plugin format in the folders your host scans.
+
+Select **NUVO** and drag **NUVO TRACKING** to compare the 0% reference and enhanced tracking. Double-click to reset to 0%. Older sessions and presets without Tracking restore at 0%. Try Normal and High Order on the same carrier and voice, at matched loudness. Use a copy of your Live Set for comparison and keep the original for rollback.
 
 ## Install for owner testing
 
