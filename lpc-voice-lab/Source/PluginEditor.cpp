@@ -51,6 +51,8 @@ namespace
         { "tb_resonance", "RESONANCE", false, 4 }, { "tb_presence", "PRESENCE", false, 5 },
         { "tb_response", "RESPONSE", false, 6 }, { "tb_smoothing", "SMOOTHING", false, 7 } }};
     constexpr int kTuningTop = 451;
+    constexpr std::array<const char*, 10> wahCaptions {
+        "SENS", "ATTACK", "RELEASE", "SWEEP", "MOUTH", "SMOOTH", "RESON", "SIZE", "WET", "DRY" };
 
     juce::String unitFor (const char* id)
     {
@@ -316,6 +318,38 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
         slider.valueFromTextFunction = [] (const juce::String& input) { return input.getDoubleValue(); };
         slider.updateText();
     }
+    for (size_t i = 0; i < wahControls.size(); ++i)
+    {
+        auto& slider = wahControls[i];
+        const auto& spec = LPCVoiceLabProcessor::nuWahFloat[i];
+        slider.setLookAndFeel (&skin);
+        slider.setComponentID (spec.id);
+        slider.setName (processor.apvts.getParameter (spec.id)->getName (64));
+        slider.setTitle (slider.getName());
+        slider.setDescription (spec.unit);
+        slider.setSliderStyle (juce::Slider::LinearVertical);
+        slider.setTextBoxStyle (juce::Slider::TextBoxAbove, false, 70, 34);
+        slider.setColour (juce::Slider::textBoxTextColourId, paper);
+        slider.setColour (juce::Slider::textBoxBackgroundColourId, ink);
+        slider.setColour (juce::Slider::textBoxOutlineColourId, red.withAlpha (0.75f));
+        addChildComponent (slider);
+        wahAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>
+            (processor.apvts, spec.id, slider);
+        slider.textFromValueFunction = [] (double value) { return juce::String (value, std::abs (value) >= 100.0 ? 0 : 1); };
+        slider.valueFromTextFunction = [] (const juce::String& input) { return input.getDoubleValue(); };
+        slider.updateText();
+    }
+    {
+        juce::ToggleButton* switches[] { &manualToggle, &reverseToggle, &naturalToggle };
+        for (size_t i = 0; i < 3; ++i)
+        {
+            switches[i]->setComponentID (LPCVoiceLabProcessor::nuWahSwitch[i].first);
+            addChildComponent (*switches[i]);
+            wahSwitchAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>
+                (processor.apvts, LPCVoiceLabProcessor::nuWahSwitch[i].first, *switches[i]);
+        }
+    }
+
     resetTuning.setComponentID ("tuning_reset");
     resetTuning.setTitle ("Reset tuning of the selected engine");
     resetTuning.onClick = [this] { processor.resetTuning (processor.getVoiceMode()); };
@@ -334,7 +368,7 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
     orderAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>
         (processor.apvts, "order", orderChoice);
 
-    for (auto* button : { &talkBoxButton, &nuVoButton })
+    for (auto* button : { &talkBoxButton, &nuVoButton, &nuWahButton })
     {
         button->setClickingTogglesState (true);
         button->setRadioGroupId (1, juce::dontSendNotification);
@@ -351,6 +385,13 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
     nuVoButton.onClick = [this]
     {
         processor.setVoiceMode (LPCVoiceLabProcessor::VoiceMode::nuVo);
+        refreshVoiceModeDisplay();
+    };
+    nuWahButton.setTitle ("NuWah engine");
+    nuWahButton.setDescription ("Experimental instrument-driven vowel filter");
+    nuWahButton.onClick = [this]
+    {
+        processor.setVoiceMode (LPCVoiceLabProcessor::VoiceMode::nuWah);
         refreshVoiceModeDisplay();
     };
     processor.voiceModeChanged.addChangeListener (this);
@@ -409,6 +450,8 @@ LPCVoiceLabEditor::~LPCVoiceLabEditor()
     for (auto& slider : controls)
         slider.setLookAndFeel (nullptr);
     for (auto& slider : tuningControls)
+        slider.setLookAndFeel (nullptr);
+    for (auto& slider : wahControls)
         slider.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
@@ -563,9 +606,23 @@ void LPCVoiceLabEditor::applyFactoryPreset (int index)
 
 void LPCVoiceLabEditor::refreshVoiceModeDisplay()
 {
-    const bool isNuVo = processor.getVoiceMode() == LPCVoiceLabProcessor::VoiceMode::nuVo;
-    talkBoxButton.setToggleState (! isNuVo, juce::dontSendNotification);
+    const auto mode = processor.getVoiceMode();
+    const bool isNuVo = mode == LPCVoiceLabProcessor::VoiceMode::nuVo;
+    const bool isWah = mode == LPCVoiceLabProcessor::VoiceMode::nuWah;
+    talkBoxButton.setToggleState (! isNuVo && ! isWah, juce::dontSendNotification);
     nuVoButton.setToggleState (isNuVo, juce::dontSendNotification);
+    nuWahButton.setToggleState (isWah, juce::dontSendNotification);
+    for (auto& slider : controls) slider.setVisible (! isWah);
+    for (auto& slider : wahControls) slider.setVisible (isWah);
+    for (auto* c : std::initializer_list<juce::Component*> { &orderChoice, &unvoicedToggle, &retroToggle, &advButton })
+        c->setVisible (! isWah);
+    for (auto* c : std::initializer_list<juce::Component*> { &manualToggle, &reverseToggle, &naturalToggle })
+        c->setVisible (isWah);
+    if (isWah && advancedOpen)
+    {
+        setAdvancedOpen (false);   // NuWah has no LPC tuning; calls back here
+        return;
+    }
     for (size_t i = 0; i < tuningControls.size(); ++i)
         tuningControls[i].setVisible (advancedOpen && tuningSlots[i].nuVo == isNuVo);
     resetTuning.setVisible (advancedOpen);
@@ -617,7 +674,11 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
     g.setColour (darkRed);
     g.drawHorizontalLine (152, 36.0f, 1084.0f);
     label (g, "ENGINE", { 38, 83, 230, 19 }, 12.0f, muted);
-    label (g, "FULL-RATE LPC", { 295, 105, 127, 34 }, 11.0f, muted);
+    const auto mode = processor.getVoiceMode();
+    const bool isWah = mode == LPCVoiceLabProcessor::VoiceMode::nuWah;
+    label (g, isWah ? "INSTRUMENT VOWELS  /  EXPERIMENTAL"
+                    : mode == LPCVoiceLabProcessor::VoiceMode::nuVo ? "FULL-RATE LPC" : "HALF-RATE LPC",
+           { 486, 105, 240, 34 }, 11.0f, muted);
     meter (g, "VOICE", 85, processor.meterVoice.load (std::memory_order_relaxed));
     meter (g, "CARRIER", 103, processor.meterCarrier.load (std::memory_order_relaxed));
     meter (g, "OUTPUT", 121, processor.meterOutput.load (std::memory_order_relaxed));
@@ -632,9 +693,9 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
     for (size_t i = 0; i < faders.size(); ++i)
     {
         const int x = 27 + (int) i * 86;
-        label (g, faders[i].caption, { x, 410, 84, 20 }, 13.0f, paper,
+        label (g, isWah ? wahCaptions[i] : faders[i].caption, { x, 410, 84, 20 }, 13.0f, paper,
                juce::Justification::centred, juce::Font::bold);
-        label (g, faders[i].unit, { x, 430, 84, 15 }, 11.0f, muted,
+        label (g, isWah ? LPCVoiceLabProcessor::nuWahFloat[i].unit : faders[i].unit, { x, 430, 84, 15 }, 11.0f, muted,
                juce::Justification::centred);
         if (i == 2 || i == 4)
         {
@@ -642,7 +703,7 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
             g.drawVerticalLine (x + 85, 232.0f, 440.0f);
         }
     }
-    label (g, "ORDER", { 924, 226, 158, 23 }, 12.0f, muted);
+    label (g, isWah ? "NUWAH" : "ORDER", { 924, 226, 158, 23 }, 12.0f, muted);
 
     if (advancedOpen)
     {
@@ -680,7 +741,13 @@ void LPCVoiceLabEditor::resized()
     for (size_t i = 0; i < tuningControls.size(); ++i)
         tuningControls[i].setBounds (27 + tuningSlots[i].slot * 86, 484, 84, 190);
     resetTuning.setBounds (923, 484, 158, 33);
-    advButton.setBounds (430, 105, 56, 34);
+    nuWahButton.setBounds (294, 105, 116, 34);
+    advButton.setBounds (418, 105, 56, 34);
+    for (size_t i = 0; i < wahControls.size(); ++i)
+        wahControls[i].setBounds (27 + (int) i * 86, 162, 84, 239);
+    naturalToggle.setBounds (923, 249, 158, 33);
+    manualToggle.setBounds (923, 298, 158, 33);
+    reverseToggle.setBounds (923, 339, 158, 33);
 
     talkBoxButton.setBounds (38, 105, 124, 34);
     nuVoButton.setBounds (170, 105, 116, 34);

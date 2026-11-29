@@ -8,7 +8,7 @@
 
 namespace lpc
 {
-enum class VoiceMode { talkBox, nuVo };
+enum class VoiceMode { talkBox, nuVo, nuWah };  // nuWah: see EngineSwitch
 
 // The original core and its parameter tapers are unchanged. In steady state
 // only the selected core runs, and TalkBox output passes through untouched.
@@ -43,6 +43,7 @@ public:
     /** Samples from a switch until the output is purely the incoming core,
         when that core starts from reset. */
     int transitionSamples (VoiceMode to) const noexcept { return ready[(size_t) to] + rampLength; }
+    int readySamples (VoiceMode to) const noexcept { return ready[to == VoiceMode::nuVo ? 1 : 0]; }
 
     // Snaps to the current mode with no transition in progress.
     void reset() noexcept
@@ -56,7 +57,7 @@ public:
 
     void setMode (VoiceMode next) noexcept
     {
-        if (next == mode) return;
+        if (next == mode || next == VoiceMode::nuWah) return;  // NuWah lives in EngineSwitch
         mode = next;
         const int index = (int) next;
         if (! running[(size_t) index])

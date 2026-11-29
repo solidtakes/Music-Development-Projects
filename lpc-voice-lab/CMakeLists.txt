@@ -119,6 +119,11 @@ if(TBX_BUILD_TESTS)
     target_include_directories(advanced_tuning_tests PRIVATE Source)
     add_test(NAME advanced_tuning_tests COMMAND advanced_tuning_tests)
 
+    # Alpha 0.6.0 NuWah (experimental) and the three-engine switch.
+    add_executable(nuwah_tests Tests/NuWahTests.cpp Source/TalkBoxCore.cpp)
+    target_include_directories(nuwah_tests PRIVATE Source)
+    add_test(NAME nuwah_tests COMMAND nuwah_tests)
+
     # Needs JUCE: legacy and new preset XML round trips through the processor.
     juce_add_console_app(lpc_state_tests PRODUCT_NAME "LPC State Tests")
     target_sources(lpc_state_tests PRIVATE

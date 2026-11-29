@@ -2,7 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
-#include "VoiceEngine.h"
+#include "EngineSwitch.h"
 #include <array>
 
 //==============================================================================
@@ -80,6 +80,26 @@ public:
     void resetTuning (VoiceMode engine);
     void resetNuVoTuning() { resetTuning (VoiceMode::nuVo); }
 
+    // Alpha 0.6.0 NuWah (experimental): own settings, independent of the LPC
+    // engines. Attack, Release and Smoothing use a skewed range (centre value).
+    struct NuWahSpec { const char* id; const char* name; float min, max, def, centre; const char* unit; };
+    static constexpr std::array<NuWahSpec, 10> nuWahFloat {{
+        { "nuwah_sensitivity", "NuWah Sensitivity",  -24.0f,   24.0f,   0.0f,   0.0f, "dB" },
+        { "nuwah_attack",      "NuWah Attack",         1.0f,  200.0f,  10.0f,  20.0f, "ms" },
+        { "nuwah_release",     "NuWah Release",       10.0f, 1000.0f, 150.0f, 150.0f, "ms" },
+        { "nuwah_sweep",       "NuWah Sweep Range",    0.0f,  100.0f, 100.0f,   0.0f, "%" },
+        { "nuwah_mouth",       "NuWah Mouth Position", 0.0f,  100.0f,   0.0f,   0.0f, "%" },
+        { "nuwah_smoothing",   "NuWah Formant Smoothing", 0.0f, 200.0f, 20.0f, 30.0f, "ms" },
+        { "nuwah_resonance",   "NuWah Resonance",      0.0f,  100.0f,  50.0f,   0.0f, "%" },
+        { "nuwah_size",        "NuWah Formant Size",  -6.0f,    6.0f,   0.0f,   0.0f, "st" },
+        { "nuwah_wet",         "NuWah Wet",            0.0f,  100.0f, 100.0f,   0.0f, "%" },
+        { "nuwah_dry",         "NuWah Dry",            0.0f,  100.0f,   0.0f,   0.0f, "%" } }};
+    // Envelope / Manual, Forward / Reverse, Classic / Natural.
+    static constexpr std::array<std::pair<const char*, const char*>, 3> nuWahSwitch {{
+        { "nuwah_manual", "NuWah Manual" }, { "nuwah_reverse", "NuWah Reverse" },
+        { "nuwah_natural", "NuWah Natural" } }};
+    const lpc::NuWahCore& nuWahForTests() const noexcept { return core.nuWahCore(); }
+
     // UI-only: fires (asynchronously, on the message thread) whenever the
     // voice mode changes, including host session restores, so an open editor
     // can refresh its mode display. Independent of host notification.
@@ -96,7 +116,7 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-    lpc::VoiceEngine core;
+    lpc::EngineSwitch core;
     std::atomic<VoiceMode> voiceMode { VoiceMode::talkBox };
 
     std::atomic<float>* pWet      = nullptr;
@@ -115,6 +135,8 @@ private:
     std::atomic<float>* pBandwidth = nullptr;
     std::array<std::atomic<float>*, 7> pNuVo {};
     std::array<std::atomic<float>*, 10> pAdv {};
+    std::array<std::atomic<float>*, 10> pWah {};
+    std::array<std::atomic<float>*, 3> pWahSwitch {};
 
     static constexpr int kChunkSize = 1024;
     std::array<float, kChunkSize> voiceScratch {};

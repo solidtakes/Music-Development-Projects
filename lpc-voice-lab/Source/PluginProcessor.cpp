@@ -110,6 +110,21 @@ LPCVoiceLabProcessor::createParameterLayout()
                 .withStringFromValueFunction ([unit] (float v, int) { return String (v, 1) + " " + unit; })));
     }
 
+    // Alpha 0.6.0 NuWah, appended after every earlier ID.
+    for (const auto& spec : LPCVoiceLabProcessor::nuWahFloat)
+    {
+        NormalisableRange<float> range { spec.min, spec.max, 0.1f };
+        if (spec.centre > 0.0f) range.setSkewForCentre (spec.centre);
+        const String unit (spec.unit);
+        layout.add (std::make_unique<AudioParameterFloat> (
+            ParameterID { spec.id, 4 }, spec.name, range, spec.def,
+            AudioParameterFloatAttributes()
+                .withLabel (unit)
+                .withStringFromValueFunction ([unit] (float v, int) { return String (v, 1) + " " + unit; })));
+    }
+    for (const auto& [id, name] : LPCVoiceLabProcessor::nuWahSwitch)
+        layout.add (std::make_unique<AudioParameterBool> (ParameterID { id, 4 }, name, false));
+
     return layout;
 }
 
@@ -139,6 +154,10 @@ LPCVoiceLabProcessor::LPCVoiceLabProcessor()
         pNuVo[i] = apvts.getRawParameterValue (nuVoTuning[i].id);
     for (size_t i = 0; i < advancedTuning.size(); ++i)
         pAdv[i] = apvts.getRawParameterValue (advancedTuning[i].id);
+    for (size_t i = 0; i < nuWahFloat.size(); ++i)
+        pWah[i] = apvts.getRawParameterValue (nuWahFloat[i].id);
+    for (size_t i = 0; i < nuWahSwitch.size(); ++i)
+        pWahSwitch[i] = apvts.getRawParameterValue (nuWahSwitch[i].first);
 }
 
 //==============================================================================
@@ -200,7 +219,7 @@ void LPCVoiceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     auto output = getBusBuffer (buffer, false, 0);
     const bool bypassed = pBypass->load() >= 0.5f;
     if (voice.getNumChannels() == 0 || output.getNumChannels() < 2
-        || (carrier.getNumChannels() == 0 && ! bypassed))
+        || (carrier.getNumChannels() == 0 && ! bypassed && getVoiceMode() != VoiceMode::nuWah))
     {
         output.clear();
         meterVoice.store (0.0f, std::memory_order_relaxed);
@@ -214,7 +233,8 @@ void LPCVoiceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     micGainSmooth.setTargetValue (juce::Decibels::decibelsToGain (pMicGain->load()));
     carGainSmooth.setTargetValue (juce::Decibels::decibelsToGain (pCarGain->load()));
     outGainSmooth.setTargetValue (juce::Decibels::decibelsToGain (pOutGain->load()));
-    retroMixSmooth.setTargetValue (pRetro->load() >= 0.5f ? 1.0f : 0.0f);
+    // Retro is TalkBox / NuVo colouring; NuWah output bypasses it.
+    retroMixSmooth.setTargetValue (pRetro->load() >= 0.5f && getVoiceMode() != VoiceMode::nuWah ? 1.0f : 0.0f);
     driveSmooth.setTargetValue (1.0f + 8.0f * pGrit->load());
     const float cutoff = juce::jmin (pBandwidth->load(), sampleRateHz * 0.45f);
     lpAlphaSmooth.setTargetValue (
@@ -252,8 +272,22 @@ void LPCVoiceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         p.wet = 0.0f;
         p.dry = 0.70710678118f;
     }
+    lpc::NuWahParams w;
+    w.sensitivityDb = pWah[0]->load();
+    w.attackMs      = pWah[1]->load();
+    w.releaseMs     = pWah[2]->load();
+    w.sweep         = pWah[3]->load() * 0.01f;
+    w.mouth         = pWah[4]->load() * 0.01f;
+    w.smoothingMs   = pWah[5]->load();
+    w.resonance     = pWah[6]->load() * 0.01f;
+    w.sizeSemis     = pWah[7]->load();
+    w.wet           = bypassed ? 0.0f : pWah[8]->load() * 0.01f;
+    w.dry           = bypassed ? 1.0f : pWah[9]->load() * 0.01f;
+    w.manual        = pWahSwitch[0]->load() >= 0.5f;
+    w.reverse       = pWahSwitch[1]->load() >= 0.5f;
+    w.natural       = pWahSwitch[2]->load() >= 0.5f;
     core.setMode (getVoiceMode());
-    core.setParams (p);
+    core.setParams (p, w);
 
     // Fixed 25 ms latency was already declared in prepareToPlay.
     // Do not notify the DAW or allocate while rendering audio.
@@ -341,7 +375,8 @@ std::unique_ptr<juce::XmlElement> LPCVoiceLabProcessor::captureStateXml()
 {
     auto xml = apvts.copyState().createXml();
     if (xml != nullptr)
-        xml->setAttribute ("voiceMode", getVoiceMode() == VoiceMode::nuVo ? "NuVo" : "TalkBox");
+        xml->setAttribute ("voiceMode", getVoiceMode() == VoiceMode::nuVo ? "NuVo"
+                                      : getVoiceMode() == VoiceMode::nuWah ? "NuWah" : "TalkBox");
     return xml;
 }
 
@@ -371,7 +406,8 @@ bool LPCVoiceLabProcessor::restoreStateXml (const juce::XmlElement& xml, bool no
             }
     apvts.replaceState (state);
     // Legacy presets and unknown future modes always select the protected engine.
-    setVoiceMode (xml.getStringAttribute ("voiceMode") == "NuVo" ? VoiceMode::nuVo : VoiceMode::talkBox,
+    const auto savedMode = xml.getStringAttribute ("voiceMode");
+    setVoiceMode (savedMode == "NuVo" ? VoiceMode::nuVo : savedMode == "NuWah" ? VoiceMode::nuWah : VoiceMode::talkBox,
                   notifyHost);
     return true;
 }

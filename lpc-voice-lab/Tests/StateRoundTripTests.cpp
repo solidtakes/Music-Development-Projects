@@ -70,7 +70,11 @@ const Values kNewValues {
     { "nuvo_fricative", -18.0f },
     { "nuvo_response", 40.0f }, { "nuvo_smoothing", 65.0f },
     { "tb_width", 20.0f }, { "tb_nasal", -4.0f }, { "tb_tilt", -1.5f }, { "tb_shift", 2.0f },
-    { "tb_resonance", 70.0f }, { "tb_presence", -3.0f }, { "tb_response", 55.0f }, { "tb_smoothing", 30.0f } };
+    { "tb_resonance", 70.0f }, { "tb_presence", -3.0f }, { "tb_response", 55.0f }, { "tb_smoothing", 30.0f },
+    { "nuwah_sensitivity", 6.0f }, { "nuwah_attack", 4.0f }, { "nuwah_release", 300.0f }, { "nuwah_sweep", 70.0f },
+    { "nuwah_mouth", 35.0f }, { "nuwah_smoothing", 50.0f }, { "nuwah_resonance", 80.0f }, { "nuwah_size", -2.0f },
+    { "nuwah_wet", 75.0f }, { "nuwah_dry", 20.0f }, { "nuwah_manual", 1.0f }, { "nuwah_reverse", 1.0f },
+    { "nuwah_natural", 1.0f } };
 
 const Values kTalkBoxNeutral {
     { "tb_width", 50.0f }, { "tb_nasal", 0.0f }, { "tb_tilt", 0.0f }, { "tb_shift", 0.0f },
@@ -115,7 +119,10 @@ void parameterIdsUnchanged()
                         "tracking", "nuvo_width", "nuvo_nasal", "nuvo_tilt", "nuvo_shift",
                         "nuvo_resonance", "nuvo_presence", "nuvo_fricative",
                         "nuvo_response", "nuvo_smoothing", "tb_width", "tb_nasal", "tb_tilt",
-                        "tb_shift", "tb_resonance", "tb_presence", "tb_response", "tb_smoothing" };
+                        "tb_shift", "tb_resonance", "tb_presence", "tb_response", "tb_smoothing",
+                        "nuwah_sensitivity", "nuwah_attack", "nuwah_release", "nuwah_sweep", "nuwah_mouth",
+                        "nuwah_smoothing", "nuwah_resonance", "nuwah_size", "nuwah_wet", "nuwah_dry",
+                        "nuwah_manual", "nuwah_reverse", "nuwah_natural" };
     const auto& params = p.getParameters();
     bool ok = params.size() == (int) std::size (ids);
     std::string detail = std::to_string (params.size()) + " params";
@@ -126,7 +133,7 @@ void parameterIdsUnchanged()
             && withId->getVersionHint() == (i < 14 ? 1 : i == 14 ? 2 : i < 22 ? 3 : 4);
         if (! ok) detail += ", mismatch at " + std::to_string (i);
     }
-    check (ok, "original, 0.5.4 and 0.6.0 Advanced Tuning IDs in order", detail);
+    check (ok, "original, 0.5.4 and 0.6.0 (Advanced Tuning, NuWah) IDs in order", detail);
 }
 
 void legacyPresetDefaultsToTalkBox()
@@ -501,12 +508,20 @@ void captureEditor (const juce::File& directory)
     p.meterOutput.store (0.19f);
     check (directory.createDirectory().wasOk(), "create screenshot directory");
 
-    for (const auto mode : { Mode::talkBox, Mode::nuVo })
+    for (int shot = 0; shot < 5; ++shot)
     {
+        const Mode mode = shot == 0 || shot == 3 ? Mode::talkBox : shot == 2 ? Mode::nuWah : Mode::nuVo;
         p.setVoiceMode (mode, false);
         p.voiceModeChanged.dispatchPendingMessages();
+        if (auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv")); adv != nullptr && shot >= 3)
+        {
+            adv->setToggleState (true, juce::dontSendNotification);
+            adv->onClick();
+        }
         const auto image = editor->createComponentSnapshot (editor->getLocalBounds());
-        const auto filename = mode == Mode::talkBox ? "LPC-Vocoder-TalkBox.png" : "LPC-Vocoder-NuVo.png";
+        const char* files[] { "LPC-Vocoder-TalkBox.png", "LPC-Vocoder-NuVo.png", "LPC-Vocoder-NuWah.png",
+                              "LPC-Vocoder-TalkBox-ADV.png", "LPC-Vocoder-NuVo-ADV.png" };
+        const auto filename = files[shot];
         const auto file = directory.getChildFile (filename);
         juce::TemporaryFile temp (file);
         bool written;
@@ -640,6 +655,104 @@ void nuVoTuningStateAndAutomation()
            "Reset Tuning restores only the selected engine", badNuVo + badTalkBox);
 }
 
+// Alpha 0.6.0 NuWah: mode persistence, no sidechain needed, automation reaches
+// NuWah only, the editor swaps to NuWah controls.
+void nuWahStateAndAudio()
+{
+    {
+        LPCVoiceLabProcessor a;
+        setValues (a, kNewValues);
+        a.setVoiceMode (Mode::nuWah);
+        auto saved = a.captureStateXml();
+        juce::MemoryBlock chunk;
+        a.getStateInformation (chunk);
+        LPCVoiceLabProcessor b, c;
+        const bool fileOk = saved != nullptr && saved->getStringAttribute ("voiceMode") == "NuWah"
+                         && b.restoreStateXml (*saved) && b.getVoiceMode() == Mode::nuWah;
+        c.setStateInformation (chunk.getData(), (int) chunk.getSize());
+        const auto bad = compareValues (b, kNewValues) + compareValues (c, kNewValues);
+        check (fileOk && c.getVoiceMode() == Mode::nuWah && bad.empty(), "NuWah preset and DAW state round trip", bad);
+    }
+    {
+        LPCVoiceLabProcessor p;
+        setValues (p, { { "nuwah_mouth", 80.0f }, { "nuwah_manual", 1.0f } });
+        const bool restored = p.restoreStateXml (*parse (kLegacyPreset));
+        const auto bad = compareValues (p, { { "nuwah_mouth", 0.0f }, { "nuwah_manual", 0.0f }, { "nuwah_wet", 100.0f } });
+        check (restored && bad.empty() && p.getVoiceMode() == Mode::talkBox,
+               "pre-0.6.0 state restores NuWah defaults", bad);
+    }
+
+    // Main input only (sidechain disabled): NuWah plays, TalkBox stays silent.
+    const auto renderNoSidechain = [] (Mode mode, bool automateMouth)
+    {
+        LPCVoiceLabProcessor p;
+        auto layout = p.getBusesLayout();
+        layout.inputBuses.getReference (1) = juce::AudioChannelSet::disabled();
+        p.setBusesLayout (layout);
+        p.setVoiceMode (mode, false);
+        p.prepareToPlay (48000, 256);
+        auto& manual = *p.apvts.getParameter ("nuwah_manual");
+        manual.setValueNotifyingHost (1.0f);
+        auto& mouth = *p.apvts.getParameter ("nuwah_mouth");
+        juce::AudioBuffer<float> buffer (2, 256);
+        juce::MidiBuffer midi;
+        std::vector<float> out;
+        double phase = 0;
+        for (int b = 0; b < 120; ++b)
+        {
+            if (automateMouth) mouth.setValueNotifyingHost ((float) b / 119.0f);
+            for (int i = 0; i < 256; ++i)
+            {
+                phase += 110.0 / 48000.0; if (phase >= 1) phase -= 1;
+                const float v = (float) (0.4 * (2 * phase - 1));
+                buffer.setSample (0, i, v); buffer.setSample (1, i, v);
+            }
+            p.processBlock (buffer, midi);
+            for (int i = 0; i < 256; ++i) out.push_back (buffer.getSample (0, i));
+        }
+        return out;
+    };
+    const auto wah = renderNoSidechain (Mode::nuWah, false), swept = renderNoSidechain (Mode::nuWah, true);
+    const auto talk = renderNoSidechain (Mode::talkBox, false);
+    double wahPeak = 0, talkPeak = 0, sweptDiff = 0;
+    bool finite = true;
+    for (size_t i = 0; i < wah.size(); ++i)
+    {
+        wahPeak = std::max (wahPeak, (double) std::abs (wah[i]));
+        talkPeak = std::max (talkPeak, (double) std::abs (talk[i]));
+        sweptDiff = std::max (sweptDiff, (double) std::abs (swept[i] - wah[i]));
+        finite = finite && std::isfinite (swept[i]);
+    }
+    check (wahPeak > 0.05 && talkPeak == 0.0 && sweptDiff > 0.01 && finite,
+           "NuWah plays from the main input alone; Mouth automation acts",
+           "nuwah peak " + std::to_string (wahPeak) + ", talkbox peak " + std::to_string (talkPeak));
+
+    LPCVoiceLabProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+    auto* sens = editor->findChildWithID ("nuwah_sensitivity");
+    auto* natural = editor->findChildWithID ("nuwah_natural");
+    auto* quality = editor->findChildWithID ("quality");
+    auto* adv = editor->findChildWithID ("adv");
+    p.setVoiceMode (Mode::nuWah, false);
+    p.voiceModeChanged.dispatchPendingMessages();
+    const bool wahView = sens && natural && quality && adv && sens->isVisible() && natural->isVisible()
+                      && ! quality->isVisible() && ! adv->isVisible();
+    p.setVoiceMode (Mode::talkBox, false);
+    p.voiceModeChanged.dispatchPendingMessages();
+    const bool lpcView = sens && quality && ! sens->isVisible() && quality->isVisible() && adv->isVisible();
+    bool follows = true;
+    for (const auto& spec : LPCVoiceLabProcessor::nuWahFloat)
+    {
+        auto* slider = dynamic_cast<juce::Slider*> (editor->findChildWithID (spec.id));
+        auto* parameter = p.apvts.getParameter (spec.id);
+        const float target = spec.min + 0.3f * (spec.max - spec.min);
+        parameter->setValueNotifyingHost (parameter->convertTo0to1 (target));
+        follows = follows && slider != nullptr && std::abs (slider->getValue() - target) < 0.051
+               && slider->isDoubleClickReturnEnabled();
+    }
+    check (wahView && lpcView && follows, "editor swaps to NuWah controls; faders follow automation");
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -666,6 +779,7 @@ int main (int argc, char** argv)
     editorFollowsModeChanges();
     editorControlsFollowState();
     nuVoTuningStateAndAutomation();
+    nuWahStateAndAudio();
     if (argc == 3 && juce::String (argv[1]) == "--editor-screenshots")
         captureEditor (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
 

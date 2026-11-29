@@ -59,6 +59,12 @@ private:
     juce::ComboBox orderChoice;
     juce::TextButton talkBoxButton { "TALKBOX" };
     juce::TextButton nuVoButton { "NUVO" };
+    juce::TextButton nuWahButton { "NUWAH" };
+    // NuWah replaces the main fader row and the right-hand switches.
+    std::array<juce::Slider, 10> wahControls;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 10> wahAttachments;
+    juce::ToggleButton manualToggle { "MANUAL" }, reverseToggle { "REVERSE" }, naturalToggle { "NATURAL" };
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, 3> wahSwitchAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> orderAttachment;
     juce::ToggleButton unvoicedToggle { "UNVOICED" };
     juce::ToggleButton retroToggle { "RETRO" };
