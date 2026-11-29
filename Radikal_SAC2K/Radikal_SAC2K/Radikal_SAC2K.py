@@ -11,7 +11,8 @@ except ImportError:
           "This Live version may have renamed or removed it.")
     raise
 
-SCRIPT_VERSION = "0.1.3"
+SCRIPT_VERSION = "0.1.4"
+VPOT_SENSITIVITY_MULTIPLIER = 10.0
 
 # True: every button press/release and unexpected CC that reaches this script is
 # written to Live's Log.txt, so the physical SAC-2K buttons can be mapped from a
@@ -92,6 +93,39 @@ class Radikal_SAC2K(MackieControl):
         for note in (SCRUB_NOTE, RECORD_NOTE, FROM_NOTE, STORE_NOTE, TO_NOTE, LOOP_NOTE):
             MackieControl.send_midi(self, (_NOTE_ON, note, _LED_OFF))
         MackieControl.disconnect(self)
+
+    def build_midi_map(self, midi_map_handle):
+        # Preserve the stock mapping and ring feedback. Apply the optional
+        # native sensitivity argument only to continuous channel-1 V-Pots.
+        midi_map = Live.MidiMap
+        name = "map_midi_cc_with_feedback_map"
+        original = getattr(midi_map, name)
+        counts = [0, 0]
+        def accelerated(*args, **kwargs):
+            if (len(args) in (7, 8) and args[0] == midi_map_handle
+                    and args[2] == 0 and args[3] in _VPOT_CCS
+                    and args[4] == midi_map.MapMode.relative_signed_bit
+                    and not kwargs and not getattr(args[1], "is_quantized", False)):
+                sensitivity = (args[7] if len(args) == 8 else 1.0) * VPOT_SENSITIVITY_MULTIPLIER
+                try:
+                    result = original(*(args[:7] + (sensitivity,)))
+                except (TypeError, ValueError, RuntimeError):
+                    counts[1] += 1
+                    return original(*args, **kwargs)
+                counts[0] += 1
+                return result
+            return original(*args, **kwargs)
+        try:
+            setattr(midi_map, name, accelerated)
+        except (AttributeError, TypeError, RuntimeError) as error:
+            print("Radikal VPOT: override unavailable; stock mapping: %s" % error)
+            return MackieControl.build_midi_map(self, midi_map_handle)
+        try:
+            return MackieControl.build_midi_map(self, midi_map_handle)
+        finally:
+            setattr(midi_map, name, original)
+            print("Radikal VPOT: x%s mapped=%d fallback=%d" % (
+                VPOT_SENSITIVITY_MULTIPLIER, counts[0], counts[1]))
 
     def refresh_state(self):
         self._shift_held = False
