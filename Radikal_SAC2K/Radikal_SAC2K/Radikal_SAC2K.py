@@ -1,38 +1,4 @@
-# Radikal_SAC2K v0.1.2 - jog editing, FF/REW insert-marker sync.
-#
-# Built on Ableton's own MackieControl script (imported, never copied). Only
-# the items below differ from stock. STOP, PLAY, the normal jog, the mixer,
-# faders and every other LED are stock.
-#
-#   FF / REW          stock press, repeat and release. While the transport is
-#                     stopped, the insert marker (song.start_time) is moved to
-#                     the new play position after every FF/REW step, so PLAY
-#                     starts where FF/REW left it. This is the rule stock jog
-#                     already uses (ableton.v2.base.move_current_song_time).
-#
-#   Normal jog        stock: moves the playhead; while stopped it also sets
-#                     the insert marker (song.start_time).
-#   SHIFT held + jog  extends or shrinks the highlighted time selection:
-#                     Application.View.scroll_view(2 left / 3 right, view, True).
-#                     The step follows the editor's grid. Releasing SHIFT keeps
-#                     the selection.
-#   SCRUB (latching)  jog moves the whole loop bracket by one beat.
-#                     Arrangement: song.loop_start, with loop_length restored.
-#                     Clip: clip.position (keeps loop length). Audio clips must
-#                     already be warped; Warp is never switched on.
-#   SHIFT + SCRUB     unassigned (does nothing).
-#   REC               Arrangement view: song.record_mode.
-#                     Session view: song.session_record.
-#
-# Editing target. Live cannot report reliably which editor has keyboard focus,
-# so the target follows what Live does report reliably, the main view:
-#   Session view   -> the clip in the Clip view, when the Clip view is open
-#   Arrangement    -> the Arrangement, unless EDIT_TARGET_TOGGLE_NOTE (not
-#                     assigned yet) has switched it to the clip shown below it.
-#
-# Dependency: MackieControl.MackieControl.MackieControl from Live's built-in
-# "MIDI Remote Scripts" folder. That is an unpublished, internal Ableton API; if
-# a Live update renames it, this import fails and Live's Log.txt says so.
+# Radikal v0.1.2 experimental: LOOP tap/hold; SCRUB toggles focus-navigation probe.
 from __future__ import absolute_import, print_function, unicode_literals
 
 import Live
@@ -56,6 +22,7 @@ LOG_INCOMING_BUTTONS = True
 # notes. If the button log shows the SAC-2K sends something else, change them here.
 SHIFT_NOTE = 70
 SCRUB_NOTE = 101
+LOOP_NOTE = 86  # standard MCU Cycle; verify physical mapping in Log.txt
 RECORD_NOTE = 95
 
 # Note of the button that switches the Arrangement-view editing target between
@@ -88,6 +55,9 @@ class Radikal_SAC2K(MackieControl):
         # send_midi below.
         self._shift_held = False
         self._scrub_latched = False
+        self._loop_held = False
+        self._loop_used = False
+        self._focus_listening = False
         self._edit_target = TARGET_ARRANGEMENT
         self._disconnecting = False
         self._last_refused_clip = None
@@ -99,11 +69,20 @@ class Radikal_SAC2K(MackieControl):
         self.application().view.add_is_view_visible_listener("Session", self._on_main_view_changed)
         self._update_record_led()
         self._update_scrub_led()
+        try:
+            self.application().view.add_view_focus_changed_listener(self._focus_changed)
+            self._focus_listening = True
+        except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+            print("Radikal focus listener unavailable: %s" % error)
         print("Radikal_SAC2K: v%s loaded (stock MackieControl + jog editing + FF/REW marker sync)" % SCRIPT_VERSION)
 
     def disconnect(self):
         print("Radikal_SAC2K: v%s disconnecting" % SCRIPT_VERSION)
         self._disconnecting = True
+        self._loop_held = False
+        self._loop_used = False
+        if self._focus_listening:
+            self.application().view.remove_view_focus_changed_listener(self._focus_changed)
         song = self.song()
         song.remove_record_mode_listener(self._update_record_led)
         song.remove_session_record_listener(self._update_record_led)
@@ -114,6 +93,8 @@ class Radikal_SAC2K(MackieControl):
 
     def refresh_state(self):
         self._shift_held = False
+        self._loop_held = False
+        self._loop_used = False
         self._held_ff_rew.clear()
         MackieControl.refresh_state(self)
 
@@ -159,10 +140,27 @@ class Radikal_SAC2K(MackieControl):
             self._shift_held = pressed
             # Stock still gets its own SHIFT note, so SHIFT+PLAY etc. stay stock.
             return SHIFT_NOTE != _STOCK_SHIFT_NOTE
+        if note == LOOP_NOTE:
+            if pressed:
+                if not self._loop_held:
+                    self._loop_held = True
+                    self._loop_used = False
+            elif self._loop_held:
+                used = self._loop_used
+                self._loop_held = False
+                self._loop_used = False
+                if not used:
+                    if self._scrub_latched:
+                        print("Radikal FOCUS PROBE: LOOP tap suppressed; target unknown")
+                    else:
+                        song = self.song()
+                        song.loop = not song.loop
+            return True
         if note == SCRUB_NOTE:
             if pressed and not self._shift_held:
                 self._scrub_latched = not self._scrub_latched
                 self._update_scrub_led()
+                self._focus_snapshot("probe on" if self._scrub_latched else "probe off")
             return True
         if note == RECORD_NOTE:
             if pressed:
@@ -177,35 +175,49 @@ class Radikal_SAC2K(MackieControl):
 
     def _handle_jog(self, value):
         """Returns True when the jog step is handled here and kept from stock."""
-        if value in (0, 64) or self.control_is_pressed():
-            return False  # CTRL + jog = stock tempo control
-        forward = value < 64
-        if not (self._shift_held or self._scrub_latched):
+        if value in (0, 64):
             return False
-        target = self._current_target()
-        if target is None:
-            # Session view without an open Clip view: nothing to edit.
-            # SHIFT + jog falls back to stock; SCRUB + jog does nothing.
-            return not self._shift_held
+        forward = value < 64
+        if self._loop_held:
+            self._loop_used = True
+            if self._scrub_latched:
+                self._focus_snapshot("LOOP jog suppressed; target unknown")
+                return True
+            if self._shift_held or self.control_is_pressed():
+                return True
+            song = self.song()
+            bar = 4.0 * song.signature_numerator / song.signature_denominator
+            self._move_arrangement_loop(bar if forward else -bar)
+            return True
+        if self.control_is_pressed():
+            return False
+        if self._scrub_latched:
+            direction = _NAV.right if forward else _NAV.left
+            self._focus_snapshot("before native scroll shift=%s direction=%s" % (self._shift_held, direction))
+            try:
+                self.application().view.scroll_view(direction, "", self._shift_held)
+            except (RuntimeError, ValueError, TypeError, AttributeError) as error:
+                print("Radikal FOCUS PROBE: scroll failed: %s" % error)
+            self._focus_snapshot("after native scroll")
+            return True
         if self._shift_held:
-            self._step_time_selection(target, forward)
-        else:
-            delta = LOOP_STEP_BEATS if forward else -LOOP_STEP_BEATS
-            if target == TARGET_CLIP:
-                self._move_clip_loop(delta)
-            else:
-                self._move_arrangement_loop(delta)
-        return True
+            return self._step_time_selection(forward)
+        return False
 
-    def _current_target(self):
-        """Arrangement, Clip, or None when there is nothing visible to edit."""
-        if self._session_visible():
+    def _focus_changed(self):
+        self._focus_snapshot("focus event")
+
+    def _focus_snapshot(self, reason):
+        try:
             view = self.application().view
             clip = self.song().view.detail_clip
-            if view.is_view_visible("Detail/Clip") and liveobj_valid(clip):
-                return TARGET_CLIP
-            return None
-        return self._edit_target
+            print("Radikal FOCUS PROBE: %s document=%s arranger=%s session=%s clip_visible=%s clip=%s time=%s" % (
+                reason, getattr(view, "focused_document_view", None),
+                view.is_view_visible("Arranger"), view.is_view_visible("Session"),
+                view.is_view_visible("Detail/Clip"), clip.name if liveobj_valid(clip) else None,
+                self.song().current_song_time))
+        except (RuntimeError, ValueError, TypeError, AttributeError) as error:
+            print("Radikal FOCUS PROBE: snapshot failed: %s" % error)
 
     # --- Jog editing ---------------------------------------------------------
 
