@@ -291,7 +291,23 @@ void TalkBoxCore::prepare (double sampleRate)
         // A Gaussian autocorrelation lag window broadens overly narrow
         // envelope peaks before Durbin solves the lattice coefficients.
         buildLagWindow (0.5f);
+        fricTrimCoef = 1.0f - std::exp (-1.0f / (0.020f * srTrue));
+    }
 
+    // TalkBox runs its LPC at half the real rate, NuVo at the real rate.
+    lpcRate = fullRate ? srTrue : 0.5f * srTrue;
+    hopSeconds = 0.5f * (float) N / lpcRate;
+    prepareTuning();
+
+    uv.prepare (srTrue);
+    lowEnd.prepare (srTrue);
+
+    reset();
+}
+
+void TalkBoxCore::prepareTuning()
+{
+    {
         envCos.assign (2 * kEnvBins, 0.0f);
         envSin.assign (2 * kEnvBins, 0.0f);
         for (int b = 0; b < 2 * kEnvBins; ++b)
@@ -304,13 +320,7 @@ void TalkBoxCore::prepare (double sampleRate)
         envTmp.assign (kEnvBins + 1, 0.0f);
         envEq.assign (kEnvBins + 1, 0.0f);
         eqBuilt = Tuning {};   // matches the all-zero curve
-        fricTrimCoef = 1.0f - std::exp (-1.0f / (0.020f * srTrue));
     }
-
-    uv.prepare (srTrue);
-    lowEnd.prepare (srTrue);
-
-    reset();
 }
 
 void TalkBoxCore::rebuildWindow (int n)
@@ -346,11 +356,10 @@ void TalkBoxCore::reset()
     uv.resetAll();
     lowEnd.reset();
 
-    if (profile == Profile::nuVo)
-    {
-        tuning = tuningTarget;
-        fricTrim = fricTrimTarget;
-    }
+    tuning = tuningTarget;
+    fricTrim = fricTrimTarget;
+    shapeAverageValid = false;
+    previousOrder = 0;
 }
 
 void TalkBoxCore::buildLagWindow (float) noexcept
@@ -383,6 +392,8 @@ void TalkBoxCore::advanceTuning() noexcept
     step (tuning.shiftSemis, tuningTarget.shiftSemis, 1.0e-3f);
     step (tuning.resonance, tuningTarget.resonance, 1.0e-4f);
     step (tuning.presenceDb, tuningTarget.presenceDb, 1.0e-3f);
+    tuning.response = tuningTarget.response;
+    tuning.smoothing = tuningTarget.smoothing;
 }
 
 // Reshapes the all-pole envelope Durbin just fitted, then refits it. The model
@@ -410,7 +421,7 @@ void TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) no
     // bandwidth by the same number of hertz, -80 Hz at 0% to +400 Hz at 100%.
     const float widen = tuning.width >= 0.5f ? 800.0f * (tuning.width - 0.5f)
                                              : 160.0f * (tuning.width - 0.5f);
-    const float gamma = std::exp (-3.14159265f * widen / srTrue);
+    const float gamma = std::exp (-3.14159265f * widen / lpcRate);
     float radius = 1.0f;
     for (int j = 1; j <= o; ++j) { radius *= gamma; a[j] *= radius; }
 
@@ -438,7 +449,7 @@ void TalkBoxCore::reshapeEnvelope (const float* r, int o, float* k, float* g) no
         || tuning.presenceDb != eqBuilt.presenceDb)
     {
         const float ln10over10 = 0.230258509f;
-        const float binHz = 0.5f * srTrue / (float) M;
+        const float binHz = 0.5f * lpcRate / (float) M;
         for (int b = 0; b <= M; ++b)
         {
             const float hz = std::max ((float) b * binHz, 50.0f);
@@ -518,14 +529,24 @@ void TalkBoxCore::setParams (const Params& p)
         {
             return std::isfinite (v) ? std::clamp (v, lo, hi) : fallback;
         };
-        tuningTarget.width      = clampFinite (p.nuVoWidth, 0.0f, 1.0f, 0.5f);
-        tuningTarget.nasalDb    = clampFinite (p.nuVoNasalDb, -12.0f, 0.0f, 0.0f);
-        tuningTarget.tiltDbOct  = clampFinite (p.nuVoTiltDbOct, -6.0f, 6.0f, 0.0f);
-        tuningTarget.shiftSemis = clampFinite (p.nuVoShiftSemis, -6.0f, 6.0f, 0.0f);
-        tuningTarget.resonance  = clampFinite (p.nuVoResonance, 0.0f, 1.0f, 0.5f);
-        tuningTarget.presenceDb = clampFinite (p.nuVoPresenceDb, -12.0f, 12.0f, 0.0f);
         const float trimDb = clampFinite (p.nuVoFricativeDb, -48.0f, 0.0f, 0.0f);
         fricTrimTarget = trimDb == 0.0f ? 1.0f : dbToGain (trimDb);
+    }
+
+    {
+        const auto clampFinite = [] (float v, float lo, float hi, float fallback)
+        {
+            return std::isfinite (v) ? std::clamp (v, lo, hi) : fallback;
+        };
+        const bool nv = profile == Profile::nuVo;
+        tuningTarget.width      = clampFinite (nv ? p.nuVoWidth : p.tbWidth, 0.0f, 1.0f, 0.5f);
+        tuningTarget.nasalDb    = clampFinite (nv ? p.nuVoNasalDb : p.tbNasalDb, -12.0f, 0.0f, 0.0f);
+        tuningTarget.tiltDbOct  = clampFinite (nv ? p.nuVoTiltDbOct : p.tbTiltDbOct, -6.0f, 6.0f, 0.0f);
+        tuningTarget.shiftSemis = clampFinite (nv ? p.nuVoShiftSemis : p.tbShiftSemis, -6.0f, 6.0f, 0.0f);
+        tuningTarget.resonance  = clampFinite (nv ? p.nuVoResonance : p.tbResonance, 0.0f, 1.0f, 0.5f);
+        tuningTarget.presenceDb = clampFinite (nv ? p.nuVoPresenceDb : p.tbPresenceDb, -12.0f, 12.0f, 0.0f);
+        tuningTarget.response   = clampFinite (nv ? p.nuVoResponse : p.tbResponse, 0.0f, 1.0f, 1.0f);
+        tuningTarget.smoothing  = clampFinite (nv ? p.nuVoSmoothing : p.tbSmoothing, 0.0f, 1.0f, 0.0f);
     }
 
     const bool wantUnvoiced = p.unvoiced;
@@ -710,9 +731,9 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
         z[j] = r[j] = 0.0f;
         for (i = 0; i < nn; i++) r[j] += buf[i] * buf[i + j];  // autocorrelation
     }
+    advanceTuning();
     if constexpr (fullRate)
     {
-        advanceTuning();
         r[0] *= 1.0015f;
         for (int lag = 1; lag <= o; ++lag) r[lag] *= lagWindow[(size_t) lag];
     }
@@ -724,8 +745,32 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
     const float minimum = 0.00001f;
     if (r[0] < minimum) { for (i = 0; i < n; i++) buf[i] = 0.0f; return; }
 
+    // LPC Response: below 100% the spectral shape (autocorrelation over r[0])
+    // follows a running average across frames, so the model adapts more
+    // slowly; level still follows every frame. A mix of positive definite
+    // autocorrelations stays positive definite, so Durbin stays stable.
+    if (tuning.response < 1.0f)
+    {
+        const float d = 1.0f - tuning.response;
+        const float tau = 0.300f * d * d;   // up to 300 ms at 0%
+        const float keep = std::exp (-hopSeconds / std::max (tau, 1.0e-4f));
+        const float inv = 1.0f / r[0];
+        for (j = 1; j <= o; j++)
+        {
+            const float now = r[j] * inv;
+            if (! shapeAverageValid) shapeAverage[(size_t) j] = now;
+            shapeAverage[(size_t) j] = keep * shapeAverage[(size_t) j] + (1.0f - keep) * now;
+            r[j] = shapeAverage[(size_t) j] * r[0];
+        }
+        for (j = o + 1; j < (int) shapeAverage.size(); j++) shapeAverage[(size_t) j] = 0.0f;
+        shapeAverageValid = true;
+    }
+    else
+    {
+        shapeAverageValid = false;
+    }
+
     lpcDurbin<fullRate> (r, o, k, &G);  // calc reflection coeffs
-    if constexpr (fullRate)
     {
         if (G > 0.0f && reshapeActive())
         {
@@ -771,16 +816,50 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
         if (k[i] > 0.995f) k[i] = 0.995f; else if (k[i] < -0.995f) k[i] = -0.995f;
     }
 
-    for (i = 0; i < n; i++)
+    // LPC Smoothing: glide from the previous frame's reflection coefficients
+    // to this frame's over the first part of the frame. Every intermediate set
+    // has |k| < 1, so the lattice stays stable throughout.
+    const int glide = previousOrder > 0 && tuning.smoothing > 0.0f
+                    ? std::min (n, (int) (tuning.smoothing * (float) n)) : 0;
+    if (glide > 0)
     {
-        x = G * car[i];
-        for (j = o; j > 0; j--)  // lattice filter
+        float from[maxOrder], step[maxOrder];
+        for (j = 1; j <= o; j++)
         {
-            x -= k[j] * z[j - 1];
-            z[j] = z[j - 1] + k[j] * x;
+            from[j] = j <= previousOrder ? previousK[(size_t) j] : 0.0f;
+            step[j] = (k[j] - from[j]) / (float) glide;
         }
-        buf[i] = z[0] = x;  // output buf[] will be windowed elsewhere
+        const float gainStep = (G - previousGain) / (float) glide;
+        float kk[maxOrder];
+        for (i = 0; i < n; i++)
+        {
+            const float t = (float) std::min (i, glide);
+            for (j = 1; j <= o; j++) kk[j] = from[j] + step[j] * t;
+            x = (previousGain + gainStep * t) * car[i];
+            for (j = o; j > 0; j--)
+            {
+                x -= kk[j] * z[j - 1];
+                z[j] = z[j - 1] + kk[j] * x;
+            }
+            buf[i] = z[0] = x;
+        }
     }
+    else
+    {
+        for (i = 0; i < n; i++)
+        {
+            x = G * car[i];
+            for (j = o; j > 0; j--)  // lattice filter
+            {
+                x -= k[j] * z[j - 1];
+                z[j] = z[j - 1] + k[j] * x;
+            }
+            buf[i] = z[0] = x;  // output buf[] will be windowed elsewhere
+        }
+    }
+    for (j = 1; j <= o; j++) previousK[(size_t) j] = k[j];
+    previousGain = G;
+    previousOrder = o;
 }
 
 template <bool fullRate>

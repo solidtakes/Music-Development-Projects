@@ -98,6 +98,18 @@ LPCVoiceLabProcessor::createParameterLayout()
                 .withStringFromValueFunction ([unit] (float v, int) { return String (v, 1) + " " + unit; })));
     }
 
+    // Alpha 0.6.0 Advanced Tuning, appended after every earlier ID.
+    for (const auto& spec : LPCVoiceLabProcessor::advancedTuning)
+    {
+        const String unit (spec.unit);
+        layout.add (std::make_unique<AudioParameterFloat> (
+            ParameterID { spec.id, 4 }, spec.name,
+            NormalisableRange<float> { spec.min, spec.max, 0.1f }, spec.def,
+            AudioParameterFloatAttributes()
+                .withLabel (unit)
+                .withStringFromValueFunction ([unit] (float v, int) { return String (v, 1) + " " + unit; })));
+    }
+
     return layout;
 }
 
@@ -125,6 +137,8 @@ LPCVoiceLabProcessor::LPCVoiceLabProcessor()
     pBandwidth= apvts.getRawParameterValue ("bandwidth");
     for (size_t i = 0; i < nuVoTuning.size(); ++i)
         pNuVo[i] = apvts.getRawParameterValue (nuVoTuning[i].id);
+    for (size_t i = 0; i < advancedTuning.size(); ++i)
+        pAdv[i] = apvts.getRawParameterValue (advancedTuning[i].id);
 }
 
 //==============================================================================
@@ -222,6 +236,16 @@ void LPCVoiceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     p.nuVoResonance   = pNuVo[4]->load() * 0.01f;
     p.nuVoPresenceDb  = pNuVo[5]->load();
     p.nuVoFricativeDb = pNuVo[6]->load();
+    p.nuVoResponse    = pAdv[0]->load() * 0.01f;
+    p.nuVoSmoothing   = pAdv[1]->load() * 0.01f;
+    p.tbWidth         = pAdv[2]->load() * 0.01f;
+    p.tbNasalDb       = pAdv[3]->load();
+    p.tbTiltDbOct     = pAdv[4]->load();
+    p.tbShiftSemis    = pAdv[5]->load();
+    p.tbResonance     = pAdv[6]->load() * 0.01f;
+    p.tbPresenceDb    = pAdv[7]->load();
+    p.tbResponse      = pAdv[8]->load() * 0.01f;
+    p.tbSmoothing     = pAdv[9]->load() * 0.01f;
     if (bypassed)
     {
         // MDA raw Dry is 2 * dry^2; sqrt(0.5) gives unity voice.
@@ -334,17 +358,17 @@ bool LPCVoiceLabProcessor::restoreStateXml (const juce::XmlElement& xml, bool no
         entry.setProperty ("value", 0.0f, nullptr);
         state.appendChild (entry, nullptr);
     }
-    // Sessions and presets older than 0.5.4 have no NuVo tuning: neutral.
-    for (const auto& spec : nuVoTuning)
-    {
-        if (! state.getChildWithProperty ("id", spec.id).isValid())
-        {
-            juce::ValueTree entry ("PARAM");
-            entry.setProperty ("id", spec.id, nullptr);
-            entry.setProperty ("value", spec.def, nullptr);
-            state.appendChild (entry, nullptr);
-        }
-    }
+    // Parameters newer than the saved state (0.5.4 NuVo tuning, 0.6.0
+    // Advanced Tuning and NuWah) load at their defaults.
+    for (auto* parameter : getParameters())
+        if (auto* withId = dynamic_cast<juce::RangedAudioParameter*> (parameter))
+            if (! state.getChildWithProperty ("id", withId->paramID).isValid())
+            {
+                juce::ValueTree entry ("PARAM");
+                entry.setProperty ("id", withId->paramID, nullptr);
+                entry.setProperty ("value", withId->convertFrom0to1 (withId->getDefaultValue()), nullptr);
+                state.appendChild (entry, nullptr);
+            }
     apvts.replaceState (state);
     // Legacy presets and unknown future modes always select the protected engine.
     setVoiceMode (xml.getStringAttribute ("voiceMode") == "NuVo" ? VoiceMode::nuVo : VoiceMode::talkBox,
@@ -352,15 +376,22 @@ bool LPCVoiceLabProcessor::restoreStateXml (const juce::XmlElement& xml, bool no
     return true;
 }
 
-void LPCVoiceLabProcessor::resetNuVoTuning()
+void LPCVoiceLabProcessor::resetTuning (VoiceMode engine)
 {
-    for (const auto& spec : nuVoTuning)
-        if (auto* parameter = apvts.getParameter (spec.id))
+    const auto reset = [this] (const char* id)
+    {
+        if (auto* parameter = apvts.getParameter (id))
         {
             parameter->beginChangeGesture();
             parameter->setValueNotifyingHost (parameter->getDefaultValue());
             parameter->endChangeGesture();
         }
+    };
+    const juce::String prefix (engine == VoiceMode::nuVo ? "nuvo_" : "tb_");
+    for (const auto& spec : nuVoTuning)
+        if (juce::String (spec.id).startsWith (prefix)) reset (spec.id);
+    for (const auto& spec : advancedTuning)
+        if (juce::String (spec.id).startsWith (prefix)) reset (spec.id);
 }
 
 void LPCVoiceLabProcessor::applyFactoryPreset (int index)

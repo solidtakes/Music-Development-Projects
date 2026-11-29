@@ -63,8 +63,22 @@ public:
         { "nuvo_resonance", "NuVo Resonance",        0.0f, 100.0f, 50.0f, "%" },
         { "nuvo_presence",  "NuVo Presence",       -12.0f,  12.0f,  0.0f, "dB" },
         { "nuvo_fricative", "NuVo Fricative",      -48.0f,   0.0f,  0.0f, "dB" } }};
-    /** Returns every NuVo tuning control to its default, as host gestures. */
-    void resetNuVoTuning();
+    // Alpha 0.6.0 Advanced Tuning: LPC Response / Smoothing for NuVo, and the
+    // six envelope controls plus Response / Smoothing for TalkBox.
+    static constexpr std::array<NuVoTuningSpec, 10> advancedTuning {{
+        { "nuvo_response",  "NuVo LPC Response",      0.0f, 100.0f, 100.0f, "%" },
+        { "nuvo_smoothing", "NuVo LPC Smoothing",     0.0f, 100.0f,   0.0f, "%" },
+        { "tb_width",       "TalkBox Formant Width",  0.0f, 100.0f,  50.0f, "%" },
+        { "tb_nasal",       "TalkBox Nasal Reduction", -12.0f, 0.0f,  0.0f, "dB" },
+        { "tb_tilt",        "TalkBox Spectral Tilt",  -6.0f,   6.0f,  0.0f, "dB/oct" },
+        { "tb_shift",       "TalkBox Formant Shift",  -6.0f,   6.0f,  0.0f, "st" },
+        { "tb_resonance",   "TalkBox Resonance",       0.0f, 100.0f, 50.0f, "%" },
+        { "tb_presence",    "TalkBox Presence",      -12.0f,  12.0f,  0.0f, "dB" },
+        { "tb_response",    "TalkBox LPC Response",    0.0f, 100.0f, 100.0f, "%" },
+        { "tb_smoothing",   "TalkBox LPC Smoothing",   0.0f, 100.0f,   0.0f, "%" } }};
+    /** Every tuning control of one engine back to default, as host gestures. */
+    void resetTuning (VoiceMode engine);
+    void resetNuVoTuning() { resetTuning (VoiceMode::nuVo); }
 
     // UI-only: fires (asynchronously, on the message thread) whenever the
     // voice mode changes, including host session restores, so an open editor
@@ -100,6 +114,7 @@ private:
     std::atomic<float>* pGrit     = nullptr;
     std::atomic<float>* pBandwidth = nullptr;
     std::array<std::atomic<float>*, 7> pNuVo {};
+    std::array<std::atomic<float>*, 10> pAdv {};
 
     static constexpr int kChunkSize = 1024;
     std::array<float, kChunkSize> voiceScratch {};

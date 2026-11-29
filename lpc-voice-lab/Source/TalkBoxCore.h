@@ -269,6 +269,14 @@ public:
         float nuVoResonance = 0.5f;     // 0..1, envelope contrast x0.5..x2, 0.5 = x1
         float nuVoPresenceDb = 0.0f;    // -12..+12, broad bell around 3.5 kHz
         float nuVoFricativeDb = 0.0f;   // -48..0, trims the unvoiced passthrough
+
+        // Alpha 0.6.0 Advanced Tuning. The same six envelope controls for
+        // TalkBox (read by the TalkBox profile only), plus LPC Response and
+        // LPC Smoothing for each engine. Defaults reproduce 0.5.4 exactly.
+        float tbWidth = 0.5f, tbNasalDb = 0.0f, tbTiltDbOct = 0.0f, tbShiftSemis = 0.0f,
+              tbResonance = 0.5f, tbPresenceDb = 0.0f;
+        float tbResponse = 1.0f, nuVoResponse = 1.0f;     // 1 = adapt every frame (original)
+        float tbSmoothing = 0.0f, nuVoSmoothing = 0.0f;   // 0 = fixed coefficients per frame
     };
 
     void prepare (double sampleRate);
@@ -315,6 +323,7 @@ private:
     {
         float width = 0.5f, nasalDb = 0.0f, tiltDbOct = 0.0f, shiftSemis = 0.0f,
               resonance = 0.5f, presenceDb = 0.0f;
+        float response = 1.0f, smoothing = 0.0f;
     };
     static constexpr int kEnvBins = 512;   // envelope grid on 0..Nyquist
     void advanceTuning() noexcept;
@@ -325,6 +334,17 @@ private:
     float fricTrimTarget = 1.0f, fricTrim = 1.0f, fricTrimCoef = 0.0f;
     std::vector<float> envCos, envSin, envLog, envTmp, envEq;
     Tuning eqBuilt;
+    void prepareTuning();
+
+    // LPC Response: running average of the normalised autocorrelation across
+    // frames. LPC Smoothing: reflection coefficients interpolated from the
+    // previous frame's model during synthesis. Both off at their defaults.
+    float lpcRate = 22050.0f, hopSeconds = 0.0163f;
+    std::array<float, kNuVoOrdMax> shapeAverage {};
+    bool shapeAverageValid = false;
+    std::array<float, kNuVoOrdMax> previousK {};
+    float previousGain = 0.0f;
+    int previousOrder = 0;
 
     // Upstream clamps the rate to 8-96 kHz before sizing the analysis window
     // and the LPC order, so that stays as it was. The added stages need the

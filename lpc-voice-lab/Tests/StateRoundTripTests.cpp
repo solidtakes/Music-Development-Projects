@@ -67,12 +67,19 @@ const Values kNewValues {
     { "tracking", 63.0f },
     { "nuvo_width", 72.0f }, { "nuvo_nasal", -7.5f }, { "nuvo_tilt", 2.5f },
     { "nuvo_shift", -3.0f }, { "nuvo_resonance", 30.0f }, { "nuvo_presence", 4.5f },
-    { "nuvo_fricative", -18.0f } };
+    { "nuvo_fricative", -18.0f },
+    { "nuvo_response", 40.0f }, { "nuvo_smoothing", 65.0f },
+    { "tb_width", 20.0f }, { "tb_nasal", -4.0f }, { "tb_tilt", -1.5f }, { "tb_shift", 2.0f },
+    { "tb_resonance", 70.0f }, { "tb_presence", -3.0f }, { "tb_response", 55.0f }, { "tb_smoothing", 30.0f } };
+
+const Values kTalkBoxNeutral {
+    { "tb_width", 50.0f }, { "tb_nasal", 0.0f }, { "tb_tilt", 0.0f }, { "tb_shift", 0.0f },
+    { "tb_resonance", 50.0f }, { "tb_presence", 0.0f }, { "tb_response", 100.0f }, { "tb_smoothing", 0.0f } };
 
 const Values kNuVoNeutral {
     { "nuvo_width", 50.0f }, { "nuvo_nasal", 0.0f }, { "nuvo_tilt", 0.0f },
     { "nuvo_shift", 0.0f }, { "nuvo_resonance", 50.0f }, { "nuvo_presence", 0.0f },
-    { "nuvo_fricative", 0.0f } };
+    { "nuvo_fricative", 0.0f }, { "nuvo_response", 100.0f }, { "nuvo_smoothing", 0.0f } };
 
 void setValues (LPCVoiceLabProcessor& p, const Values& values)
 {
@@ -106,7 +113,9 @@ void parameterIdsUnchanged()
     const char* ids[] { "wet", "dry", "quality", "order", "unvoiced", "fricative", "lowend",
                         "micgain", "cargain", "outgain", "bypass", "retro", "grit", "bandwidth",
                         "tracking", "nuvo_width", "nuvo_nasal", "nuvo_tilt", "nuvo_shift",
-                        "nuvo_resonance", "nuvo_presence", "nuvo_fricative" };
+                        "nuvo_resonance", "nuvo_presence", "nuvo_fricative",
+                        "nuvo_response", "nuvo_smoothing", "tb_width", "tb_nasal", "tb_tilt",
+                        "tb_shift", "tb_resonance", "tb_presence", "tb_response", "tb_smoothing" };
     const auto& params = p.getParameters();
     bool ok = params.size() == (int) std::size (ids);
     std::string detail = std::to_string (params.size()) + " params";
@@ -114,10 +123,10 @@ void parameterIdsUnchanged()
     {
         auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (params[i]);
         ok = withId != nullptr && withId->paramID == ids[i]
-            && withId->getVersionHint() == (i < 14 ? 1 : i == 14 ? 2 : 3);
+            && withId->getVersionHint() == (i < 14 ? 1 : i == 14 ? 2 : i < 22 ? 3 : 4);
         if (! ok) detail += ", mismatch at " + std::to_string (i);
     }
-    check (ok, "original IDs, archived Tracking and 0.5.4 NuVo tuning IDs in order", detail);
+    check (ok, "original, 0.5.4 and 0.6.0 Advanced Tuning IDs in order", detail);
 }
 
 void legacyPresetDefaultsToTalkBox()
@@ -541,8 +550,8 @@ void nuVoTuningStateAndAutomation()
         auto xml = parse (kLegacyPreset);
         xml->setAttribute ("voiceMode", "NuVo");
         const bool restored = p.restoreStateXml (*xml);
-        const auto bad = compareValues (p, kNuVoNeutral);
-        check (restored && bad.empty(), "pre-0.5.4 state restores neutral NuVo tuning", bad);
+        const auto bad = compareValues (p, kNuVoNeutral) + compareValues (p, kTalkBoxNeutral);
+        check (restored && bad.empty(), "pre-0.6.0 state restores neutral tuning, both engines", bad);
     }
 
     const auto render = [] (Mode mode, bool automate)
@@ -580,22 +589,36 @@ void nuVoTuningStateAndAutomation()
     LPCVoiceLabProcessor p;
     std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
     auto* width = dynamic_cast<juce::Slider*> (editor->findChildWithID ("nuvo_width"));
-    auto* reset = dynamic_cast<juce::Button*> (editor->findChildWithID ("nuvo_reset"));
-    if (width == nullptr || reset == nullptr)
+    auto* tbWidth = dynamic_cast<juce::Slider*> (editor->findChildWithID ("tb_width"));
+    auto* reset = dynamic_cast<juce::Button*> (editor->findChildWithID ("tuning_reset"));
+    auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv"));
+    if (width == nullptr || tbWidth == nullptr || reset == nullptr || adv == nullptr)
     {
-        check (false, "NuVo tuning editor controls present");
+        check (false, "Advanced Tuning editor controls present");
         return;
     }
-    p.setVoiceMode (Mode::talkBox, false);
-    p.voiceModeChanged.dispatchPendingMessages();
-    const bool hiddenInTalkBox = ! width->isVisible() && ! reset->isVisible();
     p.setVoiceMode (Mode::nuVo, false);
     p.voiceModeChanged.dispatchPendingMessages();
-    const bool shownInNuVo = width->isVisible() && reset->isVisible();
-    check (hiddenInTalkBox && shownInNuVo, "NuVo tuning controls shown in NuVo mode only");
+    const bool closedByDefault = ! width->isVisible() && ! tbWidth->isVisible() && editor->getHeight() == 480;
+    adv->setToggleState (true, juce::dontSendNotification);
+    adv->onClick();
+    const bool nuVoPanel = width->isVisible() && ! tbWidth->isVisible() && reset->isVisible() && editor->getHeight() > 480;
+    p.setVoiceMode (Mode::talkBox, false);
+    p.voiceModeChanged.dispatchPendingMessages();
+    const bool talkBoxPanel = ! width->isVisible() && tbWidth->isVisible();
+    adv->setToggleState (false, juce::dontSendNotification);
+    adv->onClick();
+    const bool closedAgain = ! tbWidth->isVisible() && editor->getHeight() == 480;
+    check (closedByDefault && nuVoPanel && talkBoxPanel && closedAgain,
+           "ADV opens the selected engine's tuning panel, hidden by default");
+    p.setVoiceMode (Mode::nuVo, false);
+    p.voiceModeChanged.dispatchPendingMessages();
 
     bool follow = true, doubleClick = true;
-    for (const auto& spec : LPCVoiceLabProcessor::nuVoTuning)
+    std::vector<LPCVoiceLabProcessor::NuVoTuningSpec> specs (LPCVoiceLabProcessor::nuVoTuning.begin(),
+                                                             LPCVoiceLabProcessor::nuVoTuning.end());
+    specs.insert (specs.end(), LPCVoiceLabProcessor::advancedTuning.begin(), LPCVoiceLabProcessor::advancedTuning.end());
+    for (const auto& spec : specs)
     {
         auto* slider = dynamic_cast<juce::Slider*> (editor->findChildWithID (spec.id));
         auto* parameter = p.apvts.getParameter (spec.id);
@@ -605,11 +628,16 @@ void nuVoTuningStateAndAutomation()
         doubleClick = doubleClick && slider != nullptr && slider->isDoubleClickReturnEnabled()
                    && std::abs (slider->getDoubleClickReturnValue() - spec.def) < 1.0e-4;
     }
-    check (follow, "NuVo tuning faders follow host automation");
-    check (doubleClick, "NuVo tuning faders double-click to default");
-    if (reset->onClick) reset->onClick();  // the button's wired action
-    const auto bad = compareValues (p, kNuVoNeutral);
-    check (bad.empty(), "Reset NuVo Tuning restores every default", bad);
+    check (follow, "all 17 tuning faders follow host automation");
+    check (doubleClick, "all 17 tuning faders double-click to default");
+    if (reset->onClick) reset->onClick();  // NuVo selected: resets NuVo only
+    const auto badNuVo = compareValues (p, kNuVoNeutral);
+    const bool talkBoxKept = ! compareValues (p, kTalkBoxNeutral).empty();
+    p.setVoiceMode (Mode::talkBox, false);
+    if (reset->onClick) reset->onClick();
+    const auto badTalkBox = compareValues (p, kTalkBoxNeutral);
+    check (badNuVo.empty() && talkBoxKept && badTalkBox.empty(),
+           "Reset Tuning restores only the selected engine", badNuVo + badTalkBox);
 }
 
 } // namespace
