@@ -1,6 +1,6 @@
 # Radikal SAC-2K — recovered requirements and mapping
 
-Status: 2026-11-29, updated for v0.1.1 (jog editing). Target environment: Live 13.0b28, Windows. The original v0.1.20 source and ZIP are lost. Everything below comes from repository history, the ChatGPT handoff and Ableton's stock MackieControl script. Nothing here has been checked on the hardware yet.
+Status: 2026-11-29, updated for v0.1.2 (FF/REW insert-marker fix, automatic editing target). Target environment: Live 13.0b28, Windows. The original v0.1.20 source and ZIP are lost. Everything below comes from repository history, the ChatGPT handoff and Ableton's stock MackieControl script. Nothing here has been checked on the hardware yet.
 
 ## Sources used
 
@@ -45,14 +45,15 @@ No Radikal or Mackie Python source exists on any of the roughly 220 branches.
 
 | # | Requirement | Stock already does it? | Build |
 |---|---|---|---|
-| 1 | PLAY / STOP / REC normal. FF/REW stop on release, with no runaway. | Yes. Never replace this. | v0.1.0 |
+| 1 | PLAY / STOP normal. FF/REW stop on release, with no runaway. | Yes. Never replace the repeat/release code. | v0.1.0 |
+| 1a | While stopped, PLAY starts where FF/REW left the playhead | No: stock moves only `current_song_time` | v0.1.2 (insert marker synced after each stopped FF/REW step) |
 | 2 | Mixer: faders, master, motor feedback, select, mute/solo/arm, pan, banking, V-Pots, display | Yes | v0.1.0 |
 | 3 | Multiple ARM and multiple SOLO, with release ownership kept per physical button | No | v0.1.2 (moved behind jog editing at the owner's request) |
 | 4 | SCRUB latch with LED, in every view | Arrangement view only | v0.1.1 (built) |
 | 5 | Jog moves the playhead and sets the insert point while stopped | Yes | v0.1.0 |
 | 5a | SHIFT held + jog extends or shrinks the time selection | No | v0.1.1 (built, Arrangement) |
 | 5b | SCRUB latched + jog moves the loop bracket 1 beat, keeping its length | No | v0.1.1 (built, Arrangement) |
-| 5c | The same editing in the Clip editor, with an explicit target switch | No | v0.1.1 code built; its button awaits owner approval |
+| 5c | The same editing in the Clip editor | No | v0.1.2: automatic in Session view with the Clip view open; a clip under the Arrangement needs the unassigned toggle |
 | 5d | REC: arrangement record in Arrangement view, session record in Session view | No | v0.1.1 (built) |
 | 6 | Jog navigates tracks in a mode still to be defined | No | Later (owner must say which mode) |
 | 7 | SHIFT + SCRUB | — | Unassigned by owner decision (the old one-bar seek is not restored) |
@@ -81,8 +82,8 @@ Note numbers below are **candidates**, taken from Ableton's stock interpretation
 | Low / LowMid / HiMid / High | F5–F8 (58–61)? | Not forwarded (MIDI-mappable only) | Unknown | — | Unknown |
 | 1–8 / 9–16 | note 48 / 49? | Bank one channel left / right | Stock | — | Unknown |
 | 17–24 / 25–32 | note 46 / 47? | Bank eight channels left / right | Stock (Bank 2 LED issue) | — | Unknown |
-| REW | note 91 | Rewind, repeats while held | Stock | Lit while held | Unverified |
-| FF | note 92 | Fast forward, repeats while held | Stock | Lit while held | Unverified |
+| REW | note 91 | Rewind, repeats while held | Stock, plus the insert marker follows while stopped (v0.1.2) | Lit while held | Unverified |
+| FF | note 92 | Fast forward, repeats while held | Stock, plus the insert marker follows while stopped (v0.1.2) | Lit while held | Unverified |
 | STOP | note 93 | Stop | Stock | — | Unverified |
 | PLAY | note 94 | Play from the insert marker | Stock | Lit while playing | Unverified |
 | REC | note 95 (`RECORD_NOTE`) | Arrangement record | Arrangement view: `record_mode`. Session view: `session_record`. (v0.1.1) | Follows the visible view | Unverified |
@@ -97,16 +98,33 @@ Note numbers below are **candidates**, taken from Ableton's stock interpretation
 
 Anything marked "?" or "unknown" will not be assigned until the button log confirms the note number. CR-001 (pan ×8) was an earlier request. The later ×20 replaced it, so it is not a requirement.
 
-## Jog editing (v0.1.1) — implementation notes
+## FF/REW insert marker (v0.1.2)
+
+Owner report: while stopped, FF/REW move the green play-position marker, but PLAY starts at the insert marker instead. The cause, from stock code:
+
+- FF/REW call `song.jump_by()`, which moves `current_song_time` only.
+- PLAY calls `song.start_playing()`, which starts from `start_time`.
+- Stock jog avoids the problem through `move_current_song_time`, which also sets `start_time` when stopped.
+
+The fix:
+
+- Stock still handles every FF/REW press, repeat and release.
+- After the stock press or release, and after each stock repeat tick while FF/REW is held, the script sets `start_time = current_song_time`, only when `is_playing` is false.
+- No custom repeat timer and no `start_playing` or `continue_playing` changes, so the v0.1.27 runaway causes (split press/release ownership, a second repeat scheduler) cannot occur.
+
+## Jog editing (v0.1.1, targeting updated in v0.1.2) — implementation notes
 
 - **Time selection:** `Application.View.scroll_view(direction, 'Arranger', True)`, with 2 = left and 3 = right (`NavDirection.left` / `right`). This is the MF BentoBox method. Each jog message makes one call, and the step is whatever Live's grid gives. The API has no way to request one beat. Hardware check: compare the step at two zoom levels.
 - **Arrangement loop bracket:** `song.loop_start += ±1.0` beat, clamped at 0, then `loop_length` is restored if Live changed it. `song.loop` and the playhead are not touched.
 - **Clip loop bracket:** `clip.position += ±1.0`. Per the Live Object Model, setting `position` moves the loop and keeps its length. Clips without `position` fall back to moving `loop_start` and `loop_end` in an order that keeps start before end. `looping` is not touched. Audio clips must already be warped; Warp is never switched on. The clip is the one shown in the Clip view (`song.view.detail_clip`).
 - **Clip time selection:** `scroll_view(..., 'Detail/Clip', True)`. **Unverified.** Clip cursor navigation and selection are unconfirmed in MF Range Lab.
-- **Targeting:** explicit only, because MF Range Lab showed Live's focus interfaces don't reliably tell Arrangement focus from Clip editor focus. The target starts on Arrangement and switches only through `EDIT_TARGET_TOGGLE_NOTE`, which is unassigned until the owner approves a button. A visible Clip view is never taken to mean it has focus.
+- **Targeting (v0.1.2):** MF Range Lab showed Live can't report keyboard focus between the Arrangement and the Clip editor, so the target follows the main view, which Live does report reliably.
+  - Session view with the Clip view open (`is_view_visible('Detail/Clip')` and a valid `detail_clip`) → Clip.
+  - Session view without it → nothing to edit: SHIFT + jog is the stock scene scroll, and SCRUB + jog does nothing.
+  - Arrangement view → Arrangement. Even when a clip is open below it, the script doesn't assume that clip has focus; only `EDIT_TARGET_TOGGLE_NOTE` (unassigned) switches to it.
 - **SCRUB and REC LEDs:** stock components still write these LEDs from their own state. `send_midi` rewrites those writes to this script's state, so the LED is right whoever sent last. No stock component is patched.
-- **Precedence:** CTRL + jog goes to stock tempo control. Otherwise SHIFT + jog does the time selection, then SCRUB + jog moves the loop, and anything else is the stock jog. In Session view with the Arrangement target, SHIFT + jog is the stock jog (scene scroll).
-- **Removed stock behaviour:** SCRUB in Session view no longer launches the selected scene, and OPTION + SCRUB no longer stops all clips.
+- **Precedence:** CTRL + jog goes to stock tempo control. Otherwise SHIFT + jog does the time selection, then SCRUB + jog moves the loop, and anything else is the stock jog.
+- **Removed stock behaviour:** SCRUB no longer launches the selected scene in Session view, and OPTION + SCRUB no longer stops all clips. The owner reports scene launch never worked on the SAC-2K anyway.
 - **Not built:** range memory, independent control of the selection start, moving the whole selection, SHIFT + SCRUB.
 
 ## Regressions to avoid
@@ -126,9 +144,8 @@ Rule: until v0.1.2, FF, REW and PLAY stay 100% stock. Later builds add one gestu
 
 ## Open questions for the owner
 
-1. Which SAC-2K button should switch the editing target between Arrangement and Clip?
-2. Is losing SCRUB's Session-view scene launch acceptable?
-3. Track navigation with the jog: which mode triggers it (SCRUB off? SHIFT held?), and does it select the next track or bank?
-4. SENDS ×20: did it apply only in SENDS mode, or to the V-Pots in every mode except pan?
-5. Bank 2 flashing: which LEDs flash, and only while stopped?
-6. Should ARM/SOLO pressed while a bank change is in progress follow the new bank? The recommended answer is no: the strip you pressed keeps its original track.
+1. Is a toggle button still wanted for editing a clip shown under the Arrangement? If so, which SAC-2K button?
+2. Track navigation with the jog: which mode triggers it (SCRUB off? SHIFT held?), and does it select the next track or bank?
+3. SENDS ×20: did it apply only in SENDS mode, or to the V-Pots in every mode except pan?
+4. Bank 2 flashing: which LEDs flash, and only while stopped?
+5. Should ARM/SOLO pressed while a bank change is in progress follow the new bank? The recommended answer is no: the strip you pressed keeps its original track.

@@ -2,6 +2,19 @@
 
 Numbering restarts at v0.1.0. These are reconstruction builds, not the lost originals (v0.1.20 stable, v0.1.21–v0.1.28 experimental).
 
+## v0.1.2 — 2026-11-29 — FF/REW insert-marker fix, automatic editing target (not hardware tested)
+
+- **FF/REW while stopped:** previously FF/REW moved the green play position (`song.jump_by`), but PLAY (`song.start_playing`) started from the unmoved insert marker. Now, after every FF/REW step while the transport is stopped, the insert marker (`song.start_time`) is set to the new play position. PLAY then starts where FF/REW left it.
+  - Stock still owns press, hold-repeat and release, so none of the old v0.1.27 custom transport code returns.
+  - This is the same rule stock jog already follows.
+  - During playback nothing changes (the owner confirmed playback FF/REW is fine).
+- **Editing target follows the view:** Live cannot report keyboard focus, so the target is chosen from what it does report.
+  - Arrangement view → Arrangement.
+  - Session view with the Clip view open → that clip. Session view without it: SHIFT + jog is the stock scene scroll, and SCRUB + jog does nothing.
+  - A clip shown under the Arrangement can still only be reached with `EDIT_TARGET_TOGGLE_NOTE` (unassigned).
+- SCRUB scene launch: the owner reports it never worked on the SAC-2K, so nothing is lost there.
+- Checks: 19 offline unit tests pass. Python compile, ZIP integrity, reproducible hash. Not run: Live, hardware.
+
 ## v0.1.1 — 2026-11-29 — jog editing (not hardware tested)
 
 Built on v0.1.0. Only the items below differ from stock. FF, REW, STOP, PLAY, the normal jog, the mixer, faders and every other LED are unchanged. The button log is still on.

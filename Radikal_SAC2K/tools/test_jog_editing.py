@@ -1,4 +1,4 @@
-"""Unit tests for the Radikal_SAC2K jog editing, SCRUB and REC logic.
+"""Unit tests for the Radikal_SAC2K jog editing, SCRUB, REC and FF/REW logic.
 
 Runs without Live or Ableton's scripts: a fake MackieControl base class and a
 fake Live song stand in for them. It checks this script's own decisions only;
@@ -20,11 +20,16 @@ NAV_LEFT, NAV_RIGHT = 2, 3
 class FakeView(object):
     def __init__(self):
         self.session_visible = False
+        self.clip_view_visible = False
         self.scrolls = []
         self.listeners = []
 
     def is_view_visible(self, name):
-        return self.session_visible if name == "Session" else not self.session_visible
+        if name == "Session":
+            return self.session_visible
+        if name == "Detail/Clip":
+            return self.clip_view_visible
+        return not self.session_visible
 
     def scroll_view(self, direction, view_name, modifier_pressed):
         self.scrolls.append((direction, view_name, modifier_pressed))
@@ -70,6 +75,8 @@ class FakeSong(object):
         self.record_mode = False
         self.session_record = False
         self.current_song_time = 0.0
+        self.start_time = 0.0
+        self.is_playing = False
         self.view = types.SimpleNamespace(detail_clip=None)
         self.listeners = []
 
@@ -93,6 +100,7 @@ class FakeMackieControl(object):
         self.stock_received = []
         self.sent = []
         self.ctrl = False
+        self.ff_rew_held = {}
         self.send_midi((0x90, 101, 0))   # stock writes SCRUB / REC LEDs during init
         self.send_midi((0x90, 95, 0))
 
@@ -107,6 +115,20 @@ class FakeMackieControl(object):
 
     def receive_midi(self, midi_bytes):
         self.stock_received.append(tuple(midi_bytes))
+        status, note, value = midi_bytes
+        if status & 0xF0 == 0x90 and note in (91, 92):   # stock FF/REW: jump_by on press, repeat while held
+            if value:
+                self.ff_rew_held[note] = True
+                self._jump(note)
+            else:
+                self.ff_rew_held.pop(note, None)
+
+    def _jump(self, note):
+        SONG.current_song_time = max(0.0, SONG.current_song_time + (4.0 if note == 92 else -4.0))
+
+    def update_display(self):
+        for note in list(self.ff_rew_held):
+            self._jump(note)
 
     def send_midi(self, midi_bytes):
         self.sent.append(tuple(midi_bytes))
@@ -188,12 +210,66 @@ class JogEditingTest(unittest.TestCase):
         # SHIFT itself still reaches stock; the jog after release is stock jog.
         self.assertEqual(self.script.stock_received, [press(70), release(70), JOG_CW])
 
-    def test_shift_jog_in_session_view_stays_stock(self):
+    def test_session_view_without_clip_view(self):
         APP.view.session_visible = True
+        SONG.view.detail_clip = FakeClip()
         self.script.receive_midi(press(70))
-        self.script.receive_midi(JOG_CW)
+        self.script.receive_midi(JOG_CW)               # SHIFT + jog: stock scene scroll
         self.assertEqual(APP.view.scrolls, [])
         self.assertIn(JOG_CW, self.script.stock_received)
+        self.script.receive_midi(release(70))
+        self.script.receive_midi(press(101))
+        self.script.receive_midi(JOG_CW)               # SCRUB + jog: nothing to edit
+        self.assertEqual((SONG.loop_start, SONG.view.detail_clip.loop_start), (8.0, 4.0))
+
+    def test_session_view_with_clip_view_targets_clip_automatically(self):
+        APP.view.session_visible = True
+        APP.view.clip_view_visible = True
+        clip = FakeClip()
+        SONG.view.detail_clip = clip
+        self.script.receive_midi(press(101))
+        self.script.receive_midi(JOG_CW)
+        self.assertEqual((clip.loop_start, clip.loop_end, SONG.loop_start), (5.0, 9.0, 8.0))
+        self.script.receive_midi(press(101))           # SCRUB off
+        self.script.receive_midi(press(70))
+        self.script.receive_midi(JOG_CCW)
+        self.assertEqual(APP.view.scrolls, [(NAV_LEFT, "Detail/Clip", True)])
+
+    def test_arrangement_view_ignores_open_clip_view(self):
+        APP.view.clip_view_visible = True
+        SONG.view.detail_clip = FakeClip()
+        self.script.receive_midi(press(101))
+        self.script.receive_midi(JOG_CW)
+        self.assertEqual((SONG.loop_start, SONG.view.detail_clip.loop_start), (9.0, 4.0))
+
+    def test_ff_rew_moves_insert_marker_when_stopped(self):
+        SONG.current_song_time = SONG.start_time = 8.0
+        self.script.receive_midi(press(92))
+        self.assertEqual((SONG.current_song_time, SONG.start_time), (12.0, 12.0))
+        self.script.update_display()                     # stock hold-repeat step
+        self.assertEqual((SONG.current_song_time, SONG.start_time), (16.0, 16.0))
+        self.script.receive_midi(release(92))
+        self.script.update_display()                     # nothing after release
+        self.assertEqual((SONG.current_song_time, SONG.start_time), (16.0, 16.0))
+        self.script.receive_midi(press(91))
+        self.script.receive_midi(release(91))
+        self.assertEqual((SONG.current_song_time, SONG.start_time), (12.0, 12.0))
+        self.assertEqual([m[1] for m in self.script.stock_received], [92, 92, 91, 91])
+
+    def test_ff_rew_leaves_insert_marker_alone_while_playing(self):
+        SONG.is_playing = True
+        SONG.current_song_time = SONG.start_time = 8.0
+        self.script.receive_midi(press(92))
+        self.script.update_display()
+        self.script.receive_midi(release(92))
+        self.assertEqual((SONG.current_song_time, SONG.start_time), (16.0, 8.0))
+
+    def test_ff_rew_near_bar_one(self):
+        SONG.current_song_time = SONG.start_time = 2.0
+        self.script.receive_midi(press(91))
+        self.script.update_display()
+        self.script.receive_midi(release(91))
+        self.assertEqual((SONG.current_song_time, SONG.start_time), (0.0, 0.0))
 
     def test_scrub_latches_and_moves_loop_by_one_beat(self):
         self.script.receive_midi(press(101))

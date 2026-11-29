@@ -1,9 +1,14 @@
-# Radikal_SAC2K v0.1.1 - jog editing.
+# Radikal_SAC2K v0.1.2 - jog editing, FF/REW insert-marker sync.
 #
 # Built on Ableton's own MackieControl script (imported, never copied). Only
-# the jog wheel while SHIFT is held or SCRUB is latched, the SCRUB button and
-# the REC button differ from stock. FF, REW, STOP, PLAY, the normal jog, the
-# mixer, faders and every other LED are stock.
+# the items below differ from stock. STOP, PLAY, the normal jog, the mixer,
+# faders and every other LED are stock.
+#
+#   FF / REW          stock press, repeat and release. While the transport is
+#                     stopped, the insert marker (song.start_time) is moved to
+#                     the new play position after every FF/REW step, so PLAY
+#                     starts where FF/REW left it. This is the rule stock jog
+#                     already uses (ableton.v2.base.move_current_song_time).
 #
 #   Normal jog        stock: moves the playhead; while stopped it also sets
 #                     the insert marker (song.start_time).
@@ -19,9 +24,11 @@
 #   REC               Arrangement view: song.record_mode.
 #                     Session view: song.session_record.
 #
-# The editing target (Arrangement or Clip) is chosen explicitly, because Live
-# cannot report reliably which editor has focus. It starts on Arrangement. The
-# button that switches it is not assigned yet (EDIT_TARGET_TOGGLE_NOTE).
+# Editing target. Live cannot report reliably which editor has keyboard focus,
+# so the target follows what Live does report reliably, the main view:
+#   Session view   -> the clip in the Clip view, when the Clip view is open
+#   Arrangement    -> the Arrangement, unless EDIT_TARGET_TOGGLE_NOTE (not
+#                     assigned yet) has switched it to the clip shown below it.
 #
 # Dependency: MackieControl.MackieControl.MackieControl from Live's built-in
 # "MIDI Remote Scripts" folder. That is an unpublished, internal Ableton API; if
@@ -38,7 +45,7 @@ except ImportError:
           "This Live version may have renamed or removed it.")
     raise
 
-SCRIPT_VERSION = "0.1.1"
+SCRIPT_VERSION = "0.1.2"
 
 # True: every button press/release and unexpected CC that reaches this script is
 # written to Live's Log.txt, so the physical SAC-2K buttons can be mapped from a
@@ -51,8 +58,9 @@ SHIFT_NOTE = 70
 SCRUB_NOTE = 101
 RECORD_NOTE = 95
 
-# Note of the button that switches the editing target between Arrangement and
-# Clip. None = not assigned (target stays Arrangement). Awaiting owner approval.
+# Note of the button that switches the Arrangement-view editing target between
+# the Arrangement and the clip shown below it. None = not assigned. Awaiting
+# owner approval. (Session view always targets the clip.)
 EDIT_TARGET_TOGGLE_NOTE = None
 
 # Loop bracket step for SCRUB + jog, in beats (quarter notes).
@@ -62,6 +70,7 @@ TARGET_ARRANGEMENT = "Arrangement"
 TARGET_CLIP = "Clip"
 
 _STOCK_SHIFT_NOTE = 70
+_FF_REW_NOTES = (91, 92)  # stock Mackie REW / FF; stock keeps handling them
 _JOG_CC = 60
 _VPOT_CCS = range(16, 24)
 _NOTE_OFF = 0x80
@@ -82,6 +91,7 @@ class Radikal_SAC2K(MackieControl):
         self._edit_target = TARGET_ARRANGEMENT
         self._disconnecting = False
         self._last_refused_clip = None
+        self._held_ff_rew = set()
         MackieControl.__init__(self, c_instance)
         song = self.song()
         song.add_record_mode_listener(self._update_record_led)
@@ -89,7 +99,7 @@ class Radikal_SAC2K(MackieControl):
         self.application().view.add_is_view_visible_listener("Session", self._on_main_view_changed)
         self._update_record_led()
         self._update_scrub_led()
-        print("Radikal_SAC2K: v%s loaded (stock MackieControl + jog editing)" % SCRIPT_VERSION)
+        print("Radikal_SAC2K: v%s loaded (stock MackieControl + jog editing + FF/REW marker sync)" % SCRIPT_VERSION)
 
     def disconnect(self):
         print("Radikal_SAC2K: v%s disconnecting" % SCRIPT_VERSION)
@@ -104,7 +114,13 @@ class Radikal_SAC2K(MackieControl):
 
     def refresh_state(self):
         self._shift_held = False
+        self._held_ff_rew.clear()
         MackieControl.refresh_state(self)
+
+    def update_display(self):
+        MackieControl.update_display(self)  # stock FF/REW hold-repeat runs here
+        if self._held_ff_rew:
+            self._sync_insert_marker()
 
     # --- MIDI in -------------------------------------------------------------
 
@@ -115,12 +131,27 @@ class Radikal_SAC2K(MackieControl):
             kind = midi_bytes[0] & 0xF0
             number, value = midi_bytes[1], midi_bytes[2]
             if kind in (_NOTE_ON, _NOTE_OFF):
-                if self._handle_button(number, kind == _NOTE_ON and value > 0):
+                pressed = kind == _NOTE_ON and value > 0
+                if self._handle_button(number, pressed):
+                    return
+                if number in _FF_REW_NOTES:
+                    MackieControl.receive_midi(self, midi_bytes)  # stock moves the play position
+                    if pressed:
+                        self._held_ff_rew.add(number)
+                    else:
+                        self._held_ff_rew.discard(number)
+                    self._sync_insert_marker()
                     return
             elif kind == _CC and number == _JOG_CC:
                 if self._handle_jog(value):
                     return
         MackieControl.receive_midi(self, midi_bytes)
+
+    def _sync_insert_marker(self):
+        """While stopped, put the insert marker where FF/REW moved the play position."""
+        song = self.song()
+        if not song.is_playing and song.start_time != song.current_song_time:
+            song.start_time = song.current_song_time
 
     def _handle_button(self, note, pressed):
         """Returns True when the button is handled here and kept from stock."""
@@ -140,7 +171,7 @@ class Radikal_SAC2K(MackieControl):
         if EDIT_TARGET_TOGGLE_NOTE is not None and note == EDIT_TARGET_TOGGLE_NOTE:
             if pressed:
                 self._edit_target = TARGET_CLIP if self._edit_target == TARGET_ARRANGEMENT else TARGET_ARRANGEMENT
-                print("Radikal_SAC2K: editing target = %s" % self._edit_target)
+                print("Radikal_SAC2K: Arrangement-view editing target = %s" % self._edit_target)
             return True
         return False
 
@@ -149,29 +180,39 @@ class Radikal_SAC2K(MackieControl):
         if value in (0, 64) or self.control_is_pressed():
             return False  # CTRL + jog = stock tempo control
         forward = value < 64
+        if not (self._shift_held or self._scrub_latched):
+            return False
+        target = self._current_target()
+        if target is None:
+            # Session view without an open Clip view: nothing to edit.
+            # SHIFT + jog falls back to stock; SCRUB + jog does nothing.
+            return not self._shift_held
         if self._shift_held:
-            return self._step_time_selection(forward)
-        if self._scrub_latched:
+            self._step_time_selection(target, forward)
+        else:
             delta = LOOP_STEP_BEATS if forward else -LOOP_STEP_BEATS
-            if self._edit_target == TARGET_CLIP:
+            if target == TARGET_CLIP:
                 self._move_clip_loop(delta)
             else:
                 self._move_arrangement_loop(delta)
-            return True
-        return False
+        return True
+
+    def _current_target(self):
+        """Arrangement, Clip, or None when there is nothing visible to edit."""
+        if self._session_visible():
+            view = self.application().view
+            clip = self.song().view.detail_clip
+            if view.is_view_visible("Detail/Clip") and liveobj_valid(clip):
+                return TARGET_CLIP
+            return None
+        return self._edit_target
 
     # --- Jog editing ---------------------------------------------------------
 
-    def _step_time_selection(self, forward):
-        if self._edit_target == TARGET_CLIP:
-            view_name = "Detail/Clip"
-        elif self._session_visible():
-            return False  # no Arrangement on screen: stock Session jog
-        else:
-            view_name = "Arranger"
+    def _step_time_selection(self, target, forward):
+        view_name = "Detail/Clip" if target == TARGET_CLIP else "Arranger"
         direction = _NAV.right if forward else _NAV.left
         self.application().view.scroll_view(direction, view_name, True)
-        return True
 
     def _move_arrangement_loop(self, delta):
         song = self.song()
