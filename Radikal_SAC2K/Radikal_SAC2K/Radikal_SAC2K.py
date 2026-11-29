@@ -1,4 +1,4 @@
-# Radikal v0.1.2 experimental: LOOP tap/hold; SCRUB toggles focus-navigation probe.
+# Radikal v0.1.3: physical locator/punch mapping; tested jog gestures.
 from __future__ import absolute_import, print_function, unicode_literals
 
 import Live
@@ -11,7 +11,7 @@ except ImportError:
           "This Live version may have renamed or removed it.")
     raise
 
-SCRIPT_VERSION = "0.1.2"
+SCRIPT_VERSION = "0.1.3"
 
 # True: every button press/release and unexpected CC that reaches this script is
 # written to Live's Log.txt, so the physical SAC-2K buttons can be mapped from a
@@ -22,7 +22,10 @@ LOG_INCOMING_BUTTONS = True
 # notes. If the button log shows the SAC-2K sends something else, change them here.
 SHIFT_NOTE = 70
 SCRUB_NOTE = 101
-LOOP_NOTE = 86  # standard MCU Cycle; verify physical mapping in Log.txt
+LOOP_NOTE = 86
+FROM_NOTE = 85
+STORE_NOTE = 84
+TO_NOTE = 87
 RECORD_NOTE = 95
 
 # Note of the button that switches the Arrangement-view editing target between
@@ -58,6 +61,9 @@ class Radikal_SAC2K(MackieControl):
         self._loop_held = False
         self._loop_used = False
         self._focus_listening = False
+        self._marker_held = set()
+        self._marker_flash_ticks = 0
+        self._marker_led_cache = None
         self._edit_target = TARGET_ARRANGEMENT
         self._disconnecting = False
         self._last_refused_clip = None
@@ -69,11 +75,7 @@ class Radikal_SAC2K(MackieControl):
         self.application().view.add_is_view_visible_listener("Session", self._on_main_view_changed)
         self._update_record_led()
         self._update_scrub_led()
-        try:
-            self.application().view.add_view_focus_changed_listener(self._focus_changed)
-            self._focus_listening = True
-        except (AttributeError, RuntimeError, TypeError, ValueError) as error:
-            print("Radikal focus listener unavailable: %s" % error)
+        self._update_marker_leds()
         print("Radikal_SAC2K: v%s loaded (stock MackieControl + jog editing + FF/REW marker sync)" % SCRIPT_VERSION)
 
     def disconnect(self):
@@ -87,7 +89,7 @@ class Radikal_SAC2K(MackieControl):
         song.remove_record_mode_listener(self._update_record_led)
         song.remove_session_record_listener(self._update_record_led)
         self.application().view.remove_is_view_visible_listener("Session", self._on_main_view_changed)
-        for note in (SCRUB_NOTE, RECORD_NOTE):
+        for note in (SCRUB_NOTE, RECORD_NOTE, FROM_NOTE, STORE_NOTE, TO_NOTE, LOOP_NOTE):
             MackieControl.send_midi(self, (_NOTE_ON, note, _LED_OFF))
         MackieControl.disconnect(self)
 
@@ -96,12 +98,18 @@ class Radikal_SAC2K(MackieControl):
         self._loop_held = False
         self._loop_used = False
         self._held_ff_rew.clear()
+        self._marker_held.clear()
+        self._marker_led_cache = None
         MackieControl.refresh_state(self)
+        self._update_marker_leds()
 
     def update_display(self):
         MackieControl.update_display(self)  # stock FF/REW hold-repeat runs here
         if self._held_ff_rew:
             self._sync_insert_marker()
+        if self._marker_flash_ticks > 0:
+            self._marker_flash_ticks -= 1
+        self._update_marker_leds()
 
     # --- MIDI in -------------------------------------------------------------
 
@@ -140,6 +148,34 @@ class Radikal_SAC2K(MackieControl):
             self._shift_held = pressed
             # Stock still gets its own SHIFT note, so SHIFT+PLAY etc. stay stock.
             return SHIFT_NOTE != _STOCK_SHIFT_NOTE
+        if note in (FROM_NOTE, STORE_NOTE, TO_NOTE):
+            if not pressed:
+                self._marker_held.discard(note)
+                return True
+            if note in self._marker_held:
+                return True
+            self._marker_held.add(note)
+            song = self.song()
+            if note == FROM_NOTE:
+                if self._shift_held:
+                    song.punch_in = not song.punch_in
+                elif song.can_jump_to_prev_cue:
+                    song.jump_to_prev_cue()
+                    self._sync_insert_marker()
+            elif note == TO_NOTE:
+                if self._shift_held:
+                    song.punch_out = not song.punch_out
+                elif song.can_jump_to_next_cue:
+                    song.jump_to_next_cue()
+                    self._sync_insert_marker()
+            elif not self._shift_held:
+                # set_or_delete_cue is a toggle: guard existing locators.
+                position = song.current_song_time if song.is_playing else song.start_time
+                if not any(abs(cue.time - position) < 0.00001 for cue in song.cue_points):
+                    song.set_or_delete_cue()
+                    self._marker_flash_ticks = 3
+            self._update_marker_leds()
+            return True
         if note == LOOP_NOTE:
             if pressed:
                 if not self._loop_held:
@@ -150,17 +186,15 @@ class Radikal_SAC2K(MackieControl):
                 self._loop_held = False
                 self._loop_used = False
                 if not used:
-                    if self._scrub_latched:
-                        print("Radikal FOCUS PROBE: LOOP tap suppressed; target unknown")
-                    else:
-                        song = self.song()
-                        song.loop = not song.loop
+                    song = self.song()
+                    song.loop = not song.loop
+                    self._update_marker_leds()
             return True
         if note == SCRUB_NOTE:
             if pressed and not self._shift_held:
                 self._scrub_latched = not self._scrub_latched
                 self._update_scrub_led()
-                self._focus_snapshot("probe on" if self._scrub_latched else "probe off")
+                # Reserved for a later clip-editing build.
             return True
         if note == RECORD_NOTE:
             if pressed:
@@ -180,9 +214,6 @@ class Radikal_SAC2K(MackieControl):
         forward = value < 64
         if self._loop_held:
             self._loop_used = True
-            if self._scrub_latched:
-                self._focus_snapshot("LOOP jog suppressed; target unknown")
-                return True
             if self._shift_held or self.control_is_pressed():
                 return True
             song = self.song()
@@ -191,33 +222,12 @@ class Radikal_SAC2K(MackieControl):
             return True
         if self.control_is_pressed():
             return False
-        if self._scrub_latched:
-            direction = _NAV.right if forward else _NAV.left
-            self._focus_snapshot("before native scroll shift=%s direction=%s" % (self._shift_held, direction))
-            try:
-                self.application().view.scroll_view(direction, "", self._shift_held)
-            except (RuntimeError, ValueError, TypeError, AttributeError) as error:
-                print("Radikal FOCUS PROBE: scroll failed: %s" % error)
-            self._focus_snapshot("after native scroll")
-            return True
         if self._shift_held:
-            return self._step_time_selection(forward)
+            direction = _NAV.right if forward else _NAV.left
+            # This exact empty-target modified scroll worked in the owner's v0.1.2 test.
+            self.application().view.scroll_view(direction, "", True)
+            return True
         return False
-
-    def _focus_changed(self):
-        self._focus_snapshot("focus event")
-
-    def _focus_snapshot(self, reason):
-        try:
-            view = self.application().view
-            clip = self.song().view.detail_clip
-            print("Radikal FOCUS PROBE: %s document=%s arranger=%s session=%s clip_visible=%s clip=%s time=%s" % (
-                reason, getattr(view, "focused_document_view", None),
-                view.is_view_visible("Arranger"), view.is_view_visible("Session"),
-                view.is_view_visible("Detail/Clip"), clip.name if liveobj_valid(clip) else None,
-                self.song().current_song_time))
-        except (RuntimeError, ValueError, TypeError, AttributeError) as error:
-            print("Radikal FOCUS PROBE: snapshot failed: %s" % error)
 
     # --- Jog editing ---------------------------------------------------------
 
@@ -278,7 +288,27 @@ class Radikal_SAC2K(MackieControl):
                 midi_event_bytes = (_NOTE_ON, note, _LED_ON if self._scrub_latched else _LED_OFF)
             elif note == RECORD_NOTE:
                 midi_event_bytes = (_NOTE_ON, note, _LED_ON if self._record_active() else _LED_OFF)
+            elif note in (FROM_NOTE, STORE_NOTE, TO_NOTE, LOOP_NOTE):
+                midi_event_bytes = (_NOTE_ON, note, _LED_ON if self._marker_led_state(note) else _LED_OFF)
         MackieControl.send_midi(self, midi_event_bytes)
+
+    def _marker_led_state(self, note):
+        song = self.song()
+        if note == FROM_NOTE:
+            return song.punch_in
+        if note == TO_NOTE:
+            return song.punch_out
+        if note == LOOP_NOTE:
+            return song.loop
+        return self._marker_flash_ticks > 0
+
+    def _update_marker_leds(self):
+        # Read actual Live state each stock display tick; send only changes.
+        states = tuple(self._marker_led_state(n) for n in (FROM_NOTE, STORE_NOTE, TO_NOTE, LOOP_NOTE))
+        if states != self._marker_led_cache:
+            self._marker_led_cache = states
+            for note, state in zip((FROM_NOTE, STORE_NOTE, TO_NOTE, LOOP_NOTE), states):
+                self.send_midi((_NOTE_ON, note, _LED_ON if state else _LED_OFF))
 
     def _record_active(self):
         song = self.song()
