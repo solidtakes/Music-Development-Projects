@@ -1,4 +1,4 @@
-name: LPC VOCODER Alpha 0.5.1 builds
+name: LPC VOCODER cross-platform builds
 on:
   push:
     branches: [chatgpt/lpc-a05-cross-platform-build]
@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  LPC_SOURCE_COMMIT: efb9fd0d9c759ce5e1d9bc0cb40102f19b5d7b8c
-  LPC_CANDIDATE: 0.5.1b
+  LPC_SOURCE_COMMIT: 20075796fab393b92dbad07c2471d27191ee2189
+  LPC_CANDIDATE: 0.5.2
 
 jobs:
   build:
@@ -45,7 +45,7 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel 2
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error --output-junit test-results.xml
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error --test-output-size-passed 16384 --output-junit test-results.xml
       - name: Capture editor screenshots
         if: runner.os == 'Windows'
         shell: pwsh
