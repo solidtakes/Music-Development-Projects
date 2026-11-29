@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  LPC_SOURCE_COMMIT: 75124aa0192de51fcc9cbefdeb75432f492ac707
-  LPC_CANDIDATE: 0.6.0
+  LPC_SOURCE_COMMIT: 9ca680d6f7736dc136c631357b962aa7f79d9aab
+  LPC_CANDIDATE: 0.6.1
 
 jobs:
   build:
@@ -59,7 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p staging
-          cp lpc-voice-lab/ALPHA051_INSTALL.md lpc-voice-lab/ALPHA054_NUVO_TUNING.md lpc-voice-lab/ALPHA060_ADVANCED_NUWAH.md dist/SOURCE.txt staging/
+          cp lpc-voice-lab/ALPHA051_INSTALL.md lpc-voice-lab/ALPHA054_NUVO_TUNING.md lpc-voice-lab/ALPHA060_ADVANCED_NUWAH.md lpc-voice-lab/ALPHA061_ARTICULATION.md dist/SOURCE.txt staging/
       - name: Package macOS
         if: runner.os == 'macOS'
         shell: bash
