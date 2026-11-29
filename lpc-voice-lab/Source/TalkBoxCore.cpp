@@ -261,17 +261,41 @@ void TalkBoxCore::prepare (double sampleRate)
     if (fs > 96000.0f) fs = 96000.0f;
     sr = fs;
 
-    car0.assign (kBufMax, 0.0f);
-    car1.assign (kBufMax, 0.0f);
-    buf0.assign (kBufMax, 0.0f);
-    buf1.assign (kBufMax, 0.0f);
-    window.assign (kBufMax, 0.0f);
+    const bool fullRate = profile == Profile::nuVo;
+    const int capacity = fullRate ? 2 * kBufMax : kBufMax;
+    car0.assign (capacity, 0.0f);
+    car1.assign (capacity, 0.0f);
+    buf0.assign (capacity, 0.0f);
+    buf1.assign (capacity, 0.0f);
+    window.assign (capacity, 0.0f);
 
     int n = (int) (0.01633f * fs);
     if (n > kBufMax) n = kBufMax;
     if (n < 1) n = 1;
     N = 0;             // force the window to be built
-    rebuildWindow (n);
+    rebuildWindow (fullRate ? 2 * n : n);
+
+    if (fullRate)
+    {
+        preEmphasis = std::exp (-kTwoPi * 30.0f / srTrue);
+        // Ease the nasal region in the voice sent to the predictor. The dry
+        // voice, unvoiced detector and lattice output do not pass through it.
+        const float w = kTwoPi * std::min (1200.0f, 0.45f * srTrue) / srTrue;
+        const float amplitude = std::sqrt (dbToGain (-2.0f));
+        const float alpha = std::sin (w) / (2.0f * 0.70f);
+        const float a0 = 1.0f + alpha / amplitude;
+        analysisContour.b0 = (1.0f + alpha * amplitude) / a0;
+        analysisContour.a1 = analysisContour.b1 = -2.0f * std::cos (w) / a0;
+        analysisContour.b2 = (1.0f - alpha * amplitude) / a0;
+        analysisContour.a2 = (1.0f - alpha / amplitude) / a0;
+        // A Gaussian autocorrelation lag window broadens overly narrow
+        // envelope peaks before Durbin solves the lattice coefficients.
+        for (size_t i = 1; i < lagWindow.size(); ++i)
+        {
+            const float lag = kTwoPi * 20.0f * (float) i / srTrue;
+            lagWindow[i] = std::exp (-0.5f * lag * lag);
+        }
+    }
 
     uv.prepare (srTrue);
     lowEnd.prepare (srTrue);
@@ -299,6 +323,7 @@ void TalkBoxCore::reset()
     pos = K = 0;
     emphasis = 0.0f;
     fx = 0.0f;
+    analysisContour.reset();
 
     u0 = u1 = u2 = u3 = u4 = 0.0f;
     d0 = d1 = d2 = d3 = d4 = 0.0f;
@@ -327,6 +352,12 @@ void TalkBoxCore::setParams (const Params& p)
     O = (int) ((0.0001f + span * p.quality) * sr);
     if (O >= kOrdMax) O = kOrdMax - 1;
     if (O < 1) O = 1;
+    if (profile == Profile::nuVo)
+    {
+        const float quality = std::isfinite (p.quality) ? std::clamp (p.quality, 0.0f, 1.0f) : 0.0f;
+        const float spanAt48k = p.orderHigh ? 68.0f : 46.0f;
+        O = std::clamp (6 + (int) (quality * spanAt48k * sr / 48000.0f), 6, kNuVoOrdMax - 1);
+    }
 
     const bool wantUnvoiced = p.unvoiced;
     if (wantUnvoiced != uv.running)
@@ -339,6 +370,8 @@ void TalkBoxCore::setParams (const Params& p)
     // Fricative Gain is only in effect while the passthrough is enabled; with
     // the feature off the passthrough term is not evaluated at all.
     passGain = kUvPassRef * dbToGain (p.fricativeGainDb);
+    if (profile == Profile::nuVo)
+        passGain *= 0.78f;
 
     lowEndOn = lowEnd.setAmount (p.lowEnd);
 }
@@ -351,6 +384,16 @@ int TalkBoxCore::latencySamples() const noexcept
 void TalkBoxCore::process (const float* inL, const float* inR,
                            float* outL, float* outR, int numSamples) noexcept
 {
+    if (profile == Profile::nuVo)
+        processProfile<true> (inL, inR, outL, outR, numSamples);
+    else
+        processProfile<false> (inL, inR, outL, outR, numSamples);
+}
+
+template <bool fullRate>
+void TalkBoxCore::processProfile (const float* inL, const float* inR,
+                                 float* outL, float* outR, int numSamples) noexcept
+{
     int p0 = pos;
     int p1 = (pos + N / 2) % N;
     float e = emphasis;
@@ -359,8 +402,13 @@ void TalkBoxCore::process (const float* inL, const float* inR,
 
     for (int i = 0; i < numSamples; ++i)
     {
-        const float modLive = swap ? inR[i] : inL[i];
-        const float carLive = swap ? inL[i] : inR[i];
+        float modLive = swap ? inR[i] : inL[i];
+        float carLive = swap ? inL[i] : inR[i];
+        if constexpr (fullRate)
+        {
+            modLive = std::isfinite (modLive) ? std::clamp (modLive, -16.0f, 16.0f) : 0.0f;
+            carLive = std::isfinite (carLive) ? std::clamp (carLive, -16.0f, 16.0f) : 0.0f;
+        }
 
         // Both conditions gate the passthrough: an unvoiced sound in the
         // modulator, and a carrier actually sounding to be replaced. Both are
@@ -391,32 +439,49 @@ void TalkBoxCore::process (const float* inL, const float* inR,
             duck = 1.0f - gate * (1.0f - kUvDuck);
         }
 
-        float p = d0 + h0 * x;  d0 = d1;  d1 = x - h0 * p;
-        float q = d2 + h1 * d4; d2 = d3;  d3 = d4 - h1 * q;
-        d4 = x;
-        x = p + q;
+        if constexpr (! fullRate)
+        {
+            const float p = d0 + h0 * x;  d0 = d1;  d1 = x - h0 * p;
+            const float q = d2 + h1 * d4; d2 = d3;  d3 = d4 - h1 * q;
+            d4 = x;
+            x = p + q;
+        }
 
-        if (K++)
+        if (fullRate || K++)
         {
             K = 0;
 
             car0[(size_t) p0] = car1[(size_t) p1] = x;  // carrier input
 
-            x = o - e;  e = o;  // 6 dB/oct pre-emphasis
+            if constexpr (fullRate)
+            {
+                const float analysed = analysisContour.process (o);
+                x = analysed - preEmphasis * e;
+                e = analysed;
+            }
+            else
+            {
+                x = o - e;  // original 6 dB/oct pre-emphasis
+                e = o;
+            }
 
             float w = window[(size_t) p0];
             localFx = buf0[(size_t) p0] * w;  buf0[(size_t) p0] = x * w;  // 50% overlapping hanning windows
-            if (++p0 >= N) { lpc (buf0.data(), car0.data(), N, O);  p0 = 0; }
+            if (++p0 >= N) { lpc<fullRate> (buf0.data(), car0.data(), N, O);  p0 = 0; }
 
             w = 1.0f - w;
             localFx += buf1[(size_t) p1] * w;  buf1[(size_t) p1] = x * w;
-            if (++p1 >= N) { lpc (buf1.data(), car1.data(), N, O);  p1 = 0; }
+            if (++p1 >= N) { lpc<fullRate> (buf1.data(), car1.data(), N, O);  p1 = 0; }
         }
 
-        p = u0 + h0 * localFx; u0 = u1;  u1 = localFx - h0 * p;
-        q = u2 + h1 * u4;      u2 = u3;  u3 = u4 - h1 * q;
-        u4 = localFx;
-        float lpcOut = p + q;
+        float lpcOut = localFx;
+        if constexpr (! fullRate)
+        {
+            const float p = u0 + h0 * localFx; u0 = u1;  u1 = localFx - h0 * p;
+            const float q = u2 + h1 * u4;      u2 = u3;  u3 = u4 - h1 * q;
+            u4 = localFx;
+            lpcOut = p + q;
+        }
 
         // Restore the low end before the unvoiced mute, never after: a filter
         // downstream of the mute would ring on past it and leak vocoder tail
@@ -424,7 +489,19 @@ void TalkBoxCore::process (const float* inL, const float* inR,
         if (lowEndOn)
             lpcOut = lowEnd.process (lpcOut);
 
-        const float out = wet * (lpcOut * duck + passSample) + dry * dr;
+        float out;
+        if constexpr (fullRate)
+        {
+            float effect = lpcOut * duck + passSample;
+            if (! std::isfinite (effect)) effect = 0.0f;
+            if (std::abs (effect) > 3.0f)
+                effect = std::copysign (3.0f + std::tanh (std::abs (effect) - 3.0f), effect);
+            out = wet * effect + dry * dr;
+        }
+        else
+        {
+            out = wet * (lpcOut * duck + passSample) + dry * dr;
+        }
         outL[i] = out;
         outR[i] = out;
     }
@@ -445,9 +522,11 @@ void TalkBoxCore::process (const float* inL, const float* inR,
 }
 
 //==============================================================================
+template <bool fullRate>
 void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
 {
-    float z[kOrdMax], r[kOrdMax], k[kOrdMax];
+    constexpr int maxOrder = fullRate ? kNuVoOrdMax : kOrdMax;
+    float z[maxOrder], r[maxOrder], k[maxOrder];
     float G, x;
     int i, j, nn = n;
 
@@ -456,12 +535,23 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
         z[j] = r[j] = 0.0f;
         for (i = 0; i < nn; i++) r[j] += buf[i] * buf[i + j];  // autocorrelation
     }
-    r[0] *= 1.001f;  // stability fix
+    if constexpr (fullRate)
+    {
+        r[0] *= 1.0015f;
+        for (int lag = 1; lag <= o; ++lag) r[lag] *= lagWindow[(size_t) lag];
+    }
+    else
+    {
+        r[0] *= 1.001f;  // stability fix
+    }
 
     const float minimum = 0.00001f;
     if (r[0] < minimum) { for (i = 0; i < n; i++) buf[i] = 0.0f; return; }
 
-    lpcDurbin (r, o, k, &G);  // calc reflection coeffs
+    lpcDurbin<fullRate> (r, o, k, &G);  // calc reflection coeffs
+    // Full-rate prediction and the one-sample difference have a quieter
+    // residual. Match the voiced excitation before the unvoiced mix.
+    if constexpr (fullRate) G *= 3.7f;
 
     // k[0] is never written by lpcDurbin and never read by the lattice below,
     // so the clamp starts at 1 rather than 0.
@@ -482,10 +572,12 @@ void TalkBoxCore::lpc (float* buf, float* car, int n, int o) noexcept
     }
 }
 
+template <bool fullRate>
 void TalkBoxCore::lpcDurbin (const float* r, int p, float* k, float* g) noexcept
 {
     int i, j;
-    float a[kOrdMax], at[kOrdMax], e = r[0];
+    constexpr int maxOrder = fullRate ? kNuVoOrdMax : kOrdMax;
+    float a[maxOrder], at[maxOrder], e = r[0];
 
     for (i = 0; i <= p; i++) a[i] = at[i] = 0.0f;
 

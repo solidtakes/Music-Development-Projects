@@ -79,6 +79,13 @@ LPCVoiceLabProcessor::createParameterLayout()
         ParameterID { "bandwidth", 1 }, "Bandwidth",
         NormalisableRange<float> { 1800.0f, 18000.0f, 50.0f, 0.5f }, 18000.0f));
 
+    // Retain the Alpha 0.5.2 host ID, range and slot for archived automation.
+    // The LPC profile has no Tracking control and never reads this value.
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { "tracking", 2 }, "NuVo Tracking",
+        NormalisableRange<float> { 0.0f, 100.0f, 1.0f }, 0.0f,
+        AudioParameterFloatAttributes().withLabel ("%")));
+
     return layout;
 }
 
@@ -298,9 +305,14 @@ bool LPCVoiceLabProcessor::restoreStateXml (const juce::XmlElement& xml, bool no
     if (! xml.hasTagName (apvts.state.getType())) return false;
     auto state = juce::ValueTree::fromXml (xml);
     if (! state.isValid()) return false;
-    // voiceMode lives in the atomic below, not in the parameter tree; keep the
-    // tree identical to what Alpha 0.4 stored so the two can never disagree.
     state.removeProperty ("voiceMode", nullptr);
+    if (! state.getChildWithProperty ("id", "tracking").isValid())
+    {
+        juce::ValueTree entry ("PARAM");
+        entry.setProperty ("id", "tracking", nullptr);
+        entry.setProperty ("value", 0.0f, nullptr);
+        state.appendChild (entry, nullptr);
+    }
     apvts.replaceState (state);
     // Legacy presets and unknown future modes always select the protected engine.
     setVoiceMode (xml.getStringAttribute ("voiceMode") == "NuVo" ? VoiceMode::nuVo : VoiceMode::talkBox,

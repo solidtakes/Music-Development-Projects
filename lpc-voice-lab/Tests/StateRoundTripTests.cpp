@@ -62,7 +62,8 @@ const Values kNewValues {
     { "wet", 0.8f }, { "dry", 0.1f }, { "quality", 0.2f }, { "order", 0.0f },
     { "unvoiced", 0.0f }, { "fricative", 4.0f }, { "lowend", 0.9f },
     { "micgain", -12.0f }, { "cargain", 6.0f }, { "outgain", -3.0f },
-    { "bypass", 1.0f }, { "retro", 0.0f }, { "grit", 0.75f }, { "bandwidth", 9000.0f } };
+    { "bypass", 1.0f }, { "retro", 0.0f }, { "grit", 0.75f }, { "bandwidth", 9000.0f },
+    { "tracking", 63.0f } };
 
 void setValues (LPCVoiceLabProcessor& p, const Values& values)
 {
@@ -94,17 +95,19 @@ void parameterIdsUnchanged()
 {
     LPCVoiceLabProcessor p;
     const char* ids[] { "wet", "dry", "quality", "order", "unvoiced", "fricative", "lowend",
-                        "micgain", "cargain", "outgain", "bypass", "retro", "grit", "bandwidth" };
+                        "micgain", "cargain", "outgain", "bypass", "retro", "grit", "bandwidth",
+                        "tracking" };
     const auto& params = p.getParameters();
-    bool ok = params.size() == 14;
+    bool ok = params.size() == (int) std::size (ids);
     std::string detail = std::to_string (params.size()) + " params";
     for (int i = 0; ok && i < params.size(); ++i)
     {
         auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (params[i]);
-        ok = withId != nullptr && withId->paramID == ids[i] && withId->getVersionHint() == 1;
+        ok = withId != nullptr && withId->paramID == ids[i]
+            && withId->getVersionHint() == (i < 14 ? 1 : 2);
         if (! ok) detail += ", mismatch at " + std::to_string (i);
     }
-    check (ok, "all 14 Alpha 0.4 parameter IDs unchanged, in order", detail);
+    check (ok, "14 original IDs and archived Tracking ID in order", detail);
 }
 
 void legacyPresetDefaultsToTalkBox()
@@ -133,6 +136,59 @@ void legacyDawChunkDefaultsToTalkBox()
     const auto bad = compareValues (p, kLegacyValues);
     check (p.getVoiceMode() == Mode::talkBox && bad.empty(),
            "legacy DAW chunk restores params, selects TalkBox", bad);
+}
+
+void legacyNuVoStateAndHiddenTracking()
+{
+    LPCVoiceLabProcessor p;
+    setValues (p, { { "tracking", 63.0f } });
+    auto xml = parse (kLegacyPreset);
+    xml->setAttribute ("voiceMode", "NuVo");
+    const bool restored = p.restoreStateXml (*xml);
+    std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+    const bool oldState = compareValues (p, kLegacyValues).empty()
+                       && compareValues (p, { { "tracking", 0.0f } }).empty();
+    check (restored && oldState && p.getVoiceMode() == Mode::nuVo
+        && editor->findChildWithID ("tracking") == nullptr,
+        "legacy NuVo selects LPC profile with archived Tracking hidden");
+}
+
+void archivedTrackingAutomationIsInert()
+{
+    constexpr int rate = 48000, block = 256;
+    LPCVoiceLabProcessor reference, automated;
+    for (auto* processor : { &reference, &automated })
+    {
+        processor->enableAllBuses();
+        processor->setVoiceMode (Mode::nuVo, false);
+        processor->prepareToPlay (rate, block);
+    }
+    auto& tracking = *automated.apvts.getParameter ("tracking");
+    juce::AudioBuffer<float> original (4, block), rendered (4, block);
+    juce::MidiBuffer midi;
+    bool equal = true;
+    float peak = 0.0f;
+    for (int b = 0; b < 60; ++b)
+    {
+        tracking.setValueNotifyingHost ((b & 1) ? 1.0f : 0.0f);
+        for (int i = 0; i < block; ++i)
+        {
+            const double t = juce::MathConstants<double>::twoPi * (b * block + i) / rate;
+            const float voice = (float) (0.15 * (std::sin (540.0 * t) + std::sin (1580.0 * t)));
+            const float carrier = (float) (0.30 * (std::sin (107.0 * t) + 0.4 * std::sin (1284.0 * t)));
+            for (int channel = 0; channel < 4; ++channel)
+                original.setSample (channel, i, channel < 2 ? voice : carrier);
+        }
+        rendered.makeCopyOf (original, true);
+        reference.processBlock (original, midi);
+        automated.processBlock (rendered, midi);
+        for (int i = 0; i < block; ++i)
+        {
+            peak = std::max (peak, std::abs (original.getSample (0, i)));
+            equal = equal && original.getSample (0, i) == rendered.getSample (0, i);
+        }
+    }
+    check (equal && peak > 0.001f, "archived Tracking automation is inaudible on active NuVo");
 }
 
 void legacyPresetResavesAsTalkBox()
@@ -453,6 +509,8 @@ int main (int argc, char** argv)
     parameterIdsUnchanged();
     legacyPresetDefaultsToTalkBox();
     legacyDawChunkDefaultsToTalkBox();
+    legacyNuVoStateAndHiddenTracking();
+    archivedTrackingAutomationIsInert();
     legacyPresetResavesAsTalkBox();
     newPresetRoundTrips (Mode::nuVo, "NuVo", "NuVo");
     newPresetRoundTrips (Mode::talkBox, "TalkBox", "TalkBox");

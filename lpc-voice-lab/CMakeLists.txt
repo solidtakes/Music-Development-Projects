@@ -70,8 +70,7 @@ juce_add_plugin(LPCVoiceLab
 target_sources(LPCVoiceLab PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/TalkBoxCore.cpp
-    Source/NuVoCore.cpp)
+    Source/TalkBoxCore.cpp)
 
 target_compile_definitions(LPCVoiceLab PUBLIC
     JUCE_WEB_BROWSER=0
@@ -102,9 +101,13 @@ if(TBX_BUILD_TESTS)
     # JUCE-free: TalkBox mode of the engine wrapper is bit-identical to the
     # Alpha 0.4 core, and the experimental NuVo path stays bounded.
     add_executable(voice_engine_tests Tests/VoiceEngineTests.cpp
-        Source/TalkBoxCore.cpp Source/NuVoCore.cpp)
+        Source/TalkBoxCore.cpp)
     target_include_directories(voice_engine_tests PRIVATE Source)
     add_test(NAME voice_engine_tests COMMAND voice_engine_tests)
+
+    add_executable(nuvo_lpc_tests Tests/NuVoLpcTests.cpp Source/TalkBoxCore.cpp)
+    target_include_directories(nuvo_lpc_tests PRIVATE Source)
+    add_test(NAME nuvo_lpc_tests COMMAND nuvo_lpc_tests)
 
     # Needs JUCE: legacy and new preset XML round trips through the processor.
     juce_add_console_app(lpc_state_tests PRODUCT_NAME "LPC State Tests")
@@ -112,8 +115,7 @@ if(TBX_BUILD_TESTS)
         Tests/StateRoundTripTests.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
-        Source/TalkBoxCore.cpp
-        Source/NuVoCore.cpp)
+        Source/TalkBoxCore.cpp)
     target_include_directories(lpc_state_tests PRIVATE Source)
     target_compile_definitions(lpc_state_tests PRIVATE
         JucePlugin_Name="LPC Voice Lab"

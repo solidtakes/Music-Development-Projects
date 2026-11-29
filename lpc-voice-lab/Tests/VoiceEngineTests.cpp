@@ -398,25 +398,29 @@ void abortedSwitchLeavesTalkBoxUntouched()
 
 void rapidSwitchingStaysContinuous()
 {
-    // Toggle every 70 ms: each NuVo fade starts once NuVo is ready (25 ms
-    // lookahead + 40 ms) and is reversed 5 ms in, mid-crossfade. Output stays
+    // Reverse the switch near the middle of each primed NuVo fade. Output stays
     // finite, never drops out, and settles exactly on TalkBox, which never
     // fully faded out so never reset.
     const double sr = 48000.0;
     const auto m = makeMaterial (sr, 2.0);
     const int n = (int) m.voice.size();
-    const int block = 240;  // 5 ms
+    const int block = 120;
+    VoiceEngine timing;
+    timing.prepare (sr);
+    const int span = (timing.transitionSamples (VoiceMode::nuVo) - (int) (0.005 * sr) + block / 2) / block;
+    const int first = 80 * block;
+    const int settledFrom = first + 20 * span * block;
     Params p; p.dry = 0.3f;
     std::vector<std::pair<int, VoiceMode>> switches;
     for (int k = 0; k < 20; ++k)
-        switches.push_back ({ (50 + 14 * k) * block, k % 2 ? VoiceMode::talkBox : VoiceMode::nuVo });
+        switches.push_back ({ first + k * span * block, k % 2 ? VoiceMode::talkBox : VoiceMode::nuVo });
     Reference talkBoxAll (VoiceMode::talkBox, 0, sr, n);
     const auto out = runEngine (m, p, sr, block, switches, { &talkBoxAll });
     bool finite = true;
     for (float x : out) finite = finite && std::isfinite (x);
-    const int zeros = longestZeroRun (out, 50 * block, n);
-    const double mixed = worstDiff (out, talkBoxAll.out, 50 * block, 330 * block);
-    const double settled = worstDiff (out, talkBoxAll.out, 330 * block, n);
+    const int zeros = longestZeroRun (out, first, n);
+    const double mixed = worstDiff (out, talkBoxAll.out, first, settledFrom);
+    const double settled = worstDiff (out, talkBoxAll.out, settledFrom, n);
     char buf[96];
     std::snprintf (buf, sizeof buf, "zero run %d, mid-fade diff %.3g, settled diff %.3g",
                    zeros, mixed, settled);

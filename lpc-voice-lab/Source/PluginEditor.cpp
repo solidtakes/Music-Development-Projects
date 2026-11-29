@@ -288,7 +288,7 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
     }
     talkBoxButton.setTitle ("TalkBox engine");
     nuVoButton.setTitle ("NuVo engine");
-    nuVoButton.setDescription ("Experimental filter-bank engine");
+    nuVoButton.setDescription ("Full-rate LPC engine");
     talkBoxButton.onClick = [this]
     {
         processor.setVoiceMode (LPCVoiceLabProcessor::VoiceMode::talkBox);
@@ -548,7 +548,7 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
     g.setColour (darkRed);
     g.drawHorizontalLine (152, 36.0f, 1084.0f);
     label (g, "ENGINE", { 38, 83, 230, 19 }, 12.0f, muted);
-    label (g, "EXPERIMENTAL", { 295, 105, 127, 34 }, 11.0f, muted);
+    label (g, "FULL-RATE LPC", { 295, 105, 127, 34 }, 11.0f, muted);
     meter (g, "VOICE", 85, processor.meterVoice.load (std::memory_order_relaxed));
     meter (g, "CARRIER", 103, processor.meterCarrier.load (std::memory_order_relaxed));
     meter (g, "OUTPUT", 121, processor.meterOutput.load (std::memory_order_relaxed));
@@ -579,7 +579,7 @@ void LPCVoiceLabEditor::paint (juce::Graphics& g)
     g.fillRect (0, 451, getWidth(), getHeight() - 451);
     g.setColour (rim);
     g.drawHorizontalLine (451, 0.0f, (float) getWidth());
-    label (g, "ALPHA 0.5.1a", { 929, 452, 158, 27 }, 12.0f, muted,
+    label (g, "ALPHA 0.5.3", { 929, 452, 158, 27 }, 12.0f, muted,
            juce::Justification::centredRight);
 }
 

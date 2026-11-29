@@ -13,6 +13,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -244,6 +245,10 @@ private:
 class TalkBoxCore
 {
 public:
+    enum class Profile { talkBox, nuVo };
+    TalkBoxCore() = default;
+    explicit TalkBoxCore (Profile selected) noexcept : profile (selected) {}
+
     struct Params
     {
         float wet = 0.5f;              // 0..1, upstream taper applied internally
@@ -270,6 +275,10 @@ public:
     /** Samples of lookahead currently in the signal path: the unvoiced
         lookahead while that feature is on, zero otherwise. */
     int latencySamples() const noexcept;
+    int wetReadySamples() const noexcept
+    {
+        return latencySamples() + 3 * (profile == Profile::nuVo ? N / 2 : N);
+    }
 
     /** Number of LPC coefficients currently in use. */
     int analysisOrder() const noexcept { return O; }
@@ -279,7 +288,12 @@ public:
                   float* outL, float* outR, int numSamples) noexcept;
 
 private:
+    static constexpr int kNuVoOrdMax = 145;
+    template <bool fullRate>
+    void processProfile (const float*, const float*, float*, float*, int) noexcept;
+    template <bool fullRate>
     void lpc (float* buf, float* car, int n, int o) noexcept;
+    template <bool fullRate>
     static void lpcDurbin (const float* r, int p, float* k, float* g) noexcept;
     void rebuildWindow (int n);
 
@@ -289,6 +303,10 @@ private:
     // would come out wrong in a 176.4 or 192 kHz session.
     float sr = 44100.0f;
     float srTrue = 44100.0f;
+    Profile profile = Profile::talkBox;
+    std::array<float, kNuVoOrdMax> lagWindow {};
+    float preEmphasis = 0.0f;
+    Biquad analysisContour;
 
     // Upstream state, names kept so the algorithm stays recognisable.
     std::vector<float> car0, car1, window, buf0, buf1;

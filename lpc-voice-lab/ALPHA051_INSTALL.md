@@ -1,6 +1,12 @@
-# LPC VOCODER Alpha 0.5.1 installation and rollback
+# LPC VOCODER Alpha 0.5.3 installation and rollback
 
-The editor is branded **LPC VOCODER**. Hosts still list the plugin as **LPC Voice Lab**. The Alpha 0.4, 0.5 and 0.5.1 bundles share the same identifiers. Use only one copy of each plugin format in the folders your host scans.
+The editor is branded **LPC VOCODER**. Hosts still list the plugin as **LPC Voice Lab**. The Alpha 0.4–0.5.3 bundles share the same identifiers. Use only one copy of each plugin format in the folders your host scans.
+
+## NuVo migration
+
+Sessions saved in TalkBox recall TalkBox. Sessions saved in NuVo recall the new full-rate LPC profile with their existing controls and routing. This changes the sound of filter-bank-era NuVo sessions. Presets without an engine selection still default to TalkBox.
+
+Alpha 0.5.2 Tracking automation retains its host ID, value, and range. It has no audio effect in 0.5.3 and is hidden from the editor. Sessions without Tracking data default to 0%. To hear the older filter-bank behavior, restore the archived 0.5.2 bundle and open a copy of the original session.
 
 ## Install for owner testing
 
