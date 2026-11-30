@@ -129,10 +129,12 @@ class Radikal_SAC2K(MackieControl):
                 if index < len(strips):
                     track = strips[index].assigned_track()
                     sends = track.mixer_device.sends if liveobj_valid(track) else ()
-                    if self._send_index < len(sends):
-                        args = (args[0], sends[self._send_index]) + args[2:]
-                    else:
-                        return None
+                    selected_sends = self.song().view.selected_track.mixer_device.sends
+                    if args[1] in selected_sends or args[1] in sends:
+                        if self._send_index < len(sends):
+                            args = (args[0], sends[self._send_index]) + args[2:]
+                        else:
+                            return None
             if (len(args) in (7, 8) and args[0] == midi_map_handle
                     and args[2] == 0 and args[3] in _VPOT_CCS
                     and args[4] == midi_map.MapMode.relative_signed_bit
@@ -238,7 +240,7 @@ class Radikal_SAC2K(MackieControl):
                 if not self._shift_held:
                     self._resize_loop(note == FF_NOTE)
                 return True
-        if note in (40, 41, 42, 43):
+        if note in (40, 41, 42, 43, 44):
             if not pressed:
                 self._mode_held.discard(note)
                 return True
@@ -251,7 +253,7 @@ class Radikal_SAC2K(MackieControl):
                 count = len(self.song().return_tracks)
                 self._send_index = (self._send_index+1)%count if previous == 41 and count else 0
             # Stock notes: IO=40, SEND=41, PAN=42, PLUGINS=43.
-            target = {40:42, 41:41, 42:40, 43:41}[note]
+            target = {40:42, 41:41, 42:40, 43:41, 44:43}[note]
             MackieControl.receive_midi(self, (_NOTE_ON, target, 127))
             MackieControl.receive_midi(self, (_NOTE_ON, target, 0))
             self.request_rebuild_midi_map()
@@ -259,9 +261,6 @@ class Radikal_SAC2K(MackieControl):
             self._update_mode_leds()
             print("Radikal MODE: physical=%d stock=%d send=%d" % (note,target,self._send_index))
             return True
-        if note in (44, 45) and pressed:
-            # Keep stock device/page operations for now; do not invent new bindings.
-            pass
         if note in (FROM_NOTE, STORE_NOTE, TO_NOTE):
             if not pressed:
                 self._marker_held.discard(note)
@@ -548,7 +547,7 @@ class Radikal_SAC2K(MackieControl):
         # always right whichever code sent last.
         if not self._disconnecting and len(midi_event_bytes) == 3 and midi_event_bytes[0] == _NOTE_ON:
             note = midi_event_bytes[1]
-            if note in (40, 41, 42, 43):
+            if note in (40, 41, 42, 43, 44):
                 midi_event_bytes = (_NOTE_ON, note, _LED_ON if note == self._mixer_mode else _LED_OFF)
             elif note == SCRUB_NOTE:
                 midi_event_bytes = (_NOTE_ON, note, _LED_ON if self._scrub_latched else _LED_OFF)
@@ -581,7 +580,7 @@ class Radikal_SAC2K(MackieControl):
     def _update_mode_leds(self):
         if self._mode_led_cache != self._mixer_mode:
             self._mode_led_cache = self._mixer_mode
-            for note in (40, 41, 42, 43):
+            for note in (40, 41, 42, 43, 44):
                 self.send_midi((_NOTE_ON, note, _LED_ON if note == self._mixer_mode else _LED_OFF))
 
     def _record_active(self):
