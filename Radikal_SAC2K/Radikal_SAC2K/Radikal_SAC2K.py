@@ -11,7 +11,8 @@ except ImportError:
           "This Live version may have renamed or removed it.")
     raise
 
-SCRIPT_VERSION = "0.1.5"
+SCRIPT_VERSION = "0.1.6"
+MODE_NOTES = (40, 41, 42, 43, 44, 45)
 SEND_NOTE = 41
 REW_NOTE = 91
 FF_NOTE = 92
@@ -69,6 +70,9 @@ class Radikal_SAC2K(MackieControl):
         self._marker_flash_ticks = 0
         self._nav_flash = {FROM_NOTE: 0, TO_NOTE: 0}
         self._resize_held = set()
+        self._mode_held = set()
+        self._mixer_mode = 40
+        self._mode_led_cache = None
         self._send_held = False
         self._send_index = 0
         self._send_controller = None
@@ -118,6 +122,17 @@ class Radikal_SAC2K(MackieControl):
         original = getattr(midi_map, name)
         counts = [0, 0]
         def accelerated(*args, **kwargs):
+            if (self._mixer_mode == 41 and len(args) in (7,8) and args[0] == midi_map_handle
+                    and args[2] == 0 and args[3] in _VPOT_CCS and not kwargs):
+                strips = getattr(self, "_MackieControl__channel_strips", ())
+                index = args[3]-16
+                if index < len(strips):
+                    track = strips[index].assigned_track()
+                    sends = track.mixer_device.sends if liveobj_valid(track) else ()
+                    if self._send_index < len(sends):
+                        args = (args[0], sends[self._send_index]) + args[2:]
+                    else:
+                        return None
             if (len(args) in (7, 8) and args[0] == midi_map_handle
                     and args[2] == 0 and args[3] in _VPOT_CCS
                     and args[4] == midi_map.MapMode.relative_signed_bit
@@ -149,6 +164,8 @@ class Radikal_SAC2K(MackieControl):
         self._loop_used = False
         self._held_ff_rew.clear()
         self._resize_held.clear()
+        self._mode_held.clear()
+        self._mode_led_cache = None
         self._send_held = False
         self._scrub_down = False
         self._capture_held = False
@@ -169,6 +186,7 @@ class Radikal_SAC2K(MackieControl):
         if self._capture_held:
             self._capture_ticks += 1
         self._update_marker_leds()
+        self._update_mode_leds()
 
     # --- MIDI in -------------------------------------------------------------
 
@@ -220,17 +238,30 @@ class Radikal_SAC2K(MackieControl):
                 if not self._shift_held:
                     self._resize_loop(note == FF_NOTE)
                 return True
-        if note == SEND_NOTE and self._send_controller is not None:
-            if pressed and not self._send_held:
-                self._send_held = True
-                controller = self._send_controller
-                from MackieControl.consts import CSM_SENDS
+        if note in (40, 41, 42, 43):
+            if not pressed:
+                self._mode_held.discard(note)
+                return True
+            if note in self._mode_held:
+                return True
+            self._mode_held.add(note)
+            previous = self._mixer_mode
+            self._mixer_mode = note
+            if note == 41:
                 count = len(self.song().return_tracks)
-                self._send_index = ((self._send_index + 1) % count if count else 0) if controller.assignment_mode() == CSM_SENDS else 0
-                controller.handle_assignment_switch_ids(SEND_NOTE, 127)
-            elif not pressed:
-                self._send_held = False
+                self._send_index = (self._send_index+1)%count if previous == 41 and count else 0
+            # Stock notes: IO=40, SEND=41, PAN=42, PLUGINS=43.
+            target = {40:42, 41:41, 42:40, 43:41}[note]
+            MackieControl.receive_midi(self, (_NOTE_ON, target, 127))
+            MackieControl.receive_midi(self, (_NOTE_ON, target, 0))
+            self.request_rebuild_midi_map()
+            self._mode_led_cache = None
+            self._update_mode_leds()
+            print("Radikal MODE: physical=%d stock=%d send=%d" % (note,target,self._send_index))
             return True
+        if note in (44, 45) and pressed:
+            # Keep stock device/page operations for now; do not invent new bindings.
+            pass
         if note in (FROM_NOTE, STORE_NOTE, TO_NOTE):
             if not pressed:
                 self._marker_held.discard(note)
@@ -260,11 +291,7 @@ class Radikal_SAC2K(MackieControl):
                 self._capture_held = True
                 self._capture_ticks = 0
             else:
-                # set_or_delete_cue is a toggle: guard existing locators.
-                position = song.current_song_time if song.is_playing else song.start_time
-                if not any(abs(cue.time - position) < 0.00001 for cue in song.cue_points):
-                    song.set_or_delete_cue()
-                    self._marker_flash_ticks = 5
+                song.set_or_delete_cue()
             self._update_marker_leds()
             return True
         if note == LOOP_NOTE:
@@ -339,10 +366,12 @@ class Radikal_SAC2K(MackieControl):
         from MackieControl.consts import CSM_SENDS, g7_seg_led_conv_table
         originals = {n: getattr(controller, prefix+n) for n in names}
         def active():
-            return controller.assignment_mode() == CSM_SENDS
+            return controller.assignment_mode() == CSM_SENDS and self._mixer_mode == 41
         def count():
             return len(self.song().return_tracks)
         def parameter(strip_index, stack_index):
+            if not active():
+                return originals["send_parameter"](strip_index, stack_index)
             strips = getattr(controller, prefix+"channel_strips")
             index = strip_index + stack_index
             if not 0 <= index < len(strips):
@@ -519,7 +548,9 @@ class Radikal_SAC2K(MackieControl):
         # always right whichever code sent last.
         if not self._disconnecting and len(midi_event_bytes) == 3 and midi_event_bytes[0] == _NOTE_ON:
             note = midi_event_bytes[1]
-            if note == SCRUB_NOTE:
+            if note in (40, 41, 42, 43):
+                midi_event_bytes = (_NOTE_ON, note, _LED_ON if note == self._mixer_mode else _LED_OFF)
+            elif note == SCRUB_NOTE:
                 midi_event_bytes = (_NOTE_ON, note, _LED_ON if self._scrub_latched else _LED_OFF)
             elif note == RECORD_NOTE:
                 midi_event_bytes = (_NOTE_ON, note, _LED_ON if self._record_active() else _LED_OFF)
@@ -530,12 +561,13 @@ class Radikal_SAC2K(MackieControl):
     def _marker_led_state(self, note):
         song = self.song()
         if note == FROM_NOTE:
-            return song.punch_in or self._nav_flash[FROM_NOTE] > 0
+            return song.punch_in if self._shift_held else song.can_jump_to_prev_cue
         if note == TO_NOTE:
-            return song.punch_out or self._nav_flash[TO_NOTE] > 0
+            return song.punch_out if self._shift_held else song.can_jump_to_next_cue
         if note == LOOP_NOTE:
             return song.loop
-        return self._marker_flash_ticks > 0
+        position = song.current_song_time if song.is_playing else song.start_time
+        return any(abs(cue.time-position) < 0.00001 for cue in song.cue_points)
 
     def _update_marker_leds(self):
         # Read actual Live state each stock display tick; send only changes.
@@ -545,6 +577,12 @@ class Radikal_SAC2K(MackieControl):
             for note, state in zip((FROM_NOTE, STORE_NOTE, TO_NOTE, LOOP_NOTE), states):
                 self.send_midi((_NOTE_ON, note, _LED_ON if state else _LED_OFF))
                 # Stock Mackie LED address; physical SAC-2K routing still needs verification.
+
+    def _update_mode_leds(self):
+        if self._mode_led_cache != self._mixer_mode:
+            self._mode_led_cache = self._mixer_mode
+            for note in (40, 41, 42, 43):
+                self.send_midi((_NOTE_ON, note, _LED_ON if note == self._mixer_mode else _LED_OFF))
 
     def _record_active(self):
         song = self.song()
