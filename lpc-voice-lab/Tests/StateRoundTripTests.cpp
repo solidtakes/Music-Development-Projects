@@ -8,8 +8,16 @@
  *   - All fourteen Alpha 0.4 parameter IDs are present, unchanged, in order.
  *   - A host session restore never reports nonParameterStateChanged; user
  *     mode changes and preset loads still do.
+ *
+ * Alpha 0.7.0 (retro GUI): the editor is now 960 x 600 (simple) or 960 x 940
+ * (expanded, MORE). TUNING ("adv") and ARTICULATION ("art") are tabs of the
+ * expanded panel, present for every engine; NuWah shows its own tuning there
+ * and a note in place of articulation. Assertions that named the old 480 px
+ * height or the old ADV/ART toggles follow that layout; what they protect
+ * (IDs, attachments, per-engine panels, per-engine reset) is unchanged.
  */
 
+#include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include <functional>
 
@@ -508,50 +516,261 @@ void editorControlsFollowState()
     }
 }
 
+void renderBlocks (LPCVoiceLabProcessor&, int, std::vector<float>&, const std::function<void (int)>&);
+
+// Synthetic test material: a gliding vowel (voice) and a sawtooth chord
+// (carrier), run through the real processor so the visualiser shows real
+// output.
+struct Material
+{
+    double phase = 0.0, carrierPhase[3] {}, t = 0.0;
+    std::array<double, 6> state {};
+    void fill (juce::AudioBuffer<float>& buffer, double rate)
+    {
+        const int n = buffer.getNumSamples();
+        for (int i = 0; i < n; ++i)
+        {
+            t += 1.0 / rate;
+            const double glide = 0.5 + 0.5 * std::sin (t * 1.7);
+            const double f[3] { 730 - 430 * glide, 1090 + 1200 * glide, 2440 + 560 * glide };
+            phase += 118.0 / rate; if (phase >= 1.0) phase -= 1.0;
+            double x = phase < 0.08 ? 1.0 - phase / 0.08 : 0.0;   // glottal pulse
+            double voice = 0.0;
+            for (int k = 0; k < 3; ++k)   // three formant resonators
+            {
+                const double r = 0.985, w = juce::MathConstants<double>::twoPi * f[k] / rate;
+                const double y = (1 - r) * x + 2 * r * std::cos (w) * state[(size_t) (2 * k)] - r * r * state[(size_t) (2 * k + 1)];
+                state[(size_t) (2 * k + 1)] = state[(size_t) (2 * k)];
+                state[(size_t) (2 * k)] = y;
+                voice += y * (k == 0 ? 1.0 : k == 1 ? 0.7 : 0.45);
+            }
+            double carrier = 0.0;
+            const double notes[3] { 110.0, 164.8, 220.0 };
+            for (int k = 0; k < 3; ++k)
+            {
+                carrierPhase[k] += notes[k] / rate; if (carrierPhase[k] >= 1.0) carrierPhase[k] -= 1.0;
+                carrier += 0.12 * (2.0 * carrierPhase[k] - 1.0);
+            }
+            const float v = (float) (voice * 2.2), c = (float) carrier;
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                buffer.setSample (ch, i, ch < 2 ? v : c);
+        }
+    }
+};
+
+void runAudio (LPCVoiceLabProcessor& p, Material& material, int samples, int block = 256)
+{
+    juce::AudioBuffer<float> buffer (4, block);
+    juce::MidiBuffer midi;
+    for (int done = 0; done < samples; done += block)
+    {
+        material.fill (buffer, 48000.0);
+        p.processBlock (buffer, midi);
+    }
+}
+
+LPCVoiceLabEditor& asEditor (juce::AudioProcessorEditor& e) { return dynamic_cast<LPCVoiceLabEditor&> (e); }
+
 void captureEditor (const juce::File& directory)
 {
-    LPCVoiceLabProcessor p;
-    std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
-    p.meterVoice.store (0.30f);
-    p.meterCarrier.store (0.48f);
-    p.meterOutput.store (0.19f);
     check (directory.createDirectory().wasOk(), "create screenshot directory");
-
-    for (int shot = 0; shot < 7; ++shot)
+    struct Shot { const char* file; Mode mode; bool expanded; const char* tab; bool waterfall; int palette; };
+    const Shot shots[] {
+        { "LPC-070-Simple-TalkBox.png",          Mode::talkBox, false, nullptr,    false, 0 },
+        { "LPC-070-Simple-NuWah.png",            Mode::nuWah,   false, nullptr,    false, 0 },
+        { "LPC-070-Simple-Waterfall.png",        Mode::nuVo,    false, nullptr,    true,  0 },
+        { "LPC-070-Expanded-Tone.png",           Mode::talkBox, true,  "tab_tone", false, 0 },
+        { "LPC-070-Expanded-TalkBox-Tuning.png", Mode::talkBox, true,  "adv",      false, 0 },
+        { "LPC-070-Expanded-NuVo-Tuning.png",    Mode::nuVo,    true,  "adv",      false, 0 },
+        { "LPC-070-Expanded-NuWah-Tuning.png",   Mode::nuWah,   true,  "adv",      false, 0 },
+        { "LPC-070-Expanded-NuVo-Articulation.png", Mode::nuVo, true,  "art",      false, 0 },
+        { "LPC-070-Compare-RMX-Red.png",         Mode::talkBox, false, nullptr,    false, 2 },
+        { "LPC-070-Compare-Silver-Cyan.png",     Mode::talkBox, false, nullptr,    false, 1 } };
+    for (const auto& shot : shots)
     {
-        const Mode mode = shot == 0 || shot == 3 || shot == 5 ? Mode::talkBox : shot == 2 ? Mode::nuWah : Mode::nuVo;
-        p.setVoiceMode (mode, false);
+        LPCVoiceLabProcessor p;
+        p.enableAllBuses();
+        p.prepareToPlay (48000, 256);
+        p.meterVoice.store (0.30f);
+        std::unique_ptr<juce::AudioProcessorEditor> base (p.createEditor());
+        auto& editor = asEditor (*base);
+        p.setVoiceMode (shot.mode, false);
         p.voiceModeChanged.dispatchPendingMessages();
-        if (auto* art = dynamic_cast<juce::Button*> (editor->findChildWithID ("art")); art != nullptr && shot >= 5)
+        auto settings = editor.visualSettings();
+        settings.palette = shot.palette;
+        editor.setVisualSettings (settings);
+        if (shot.expanded)
+            if (auto* tab = dynamic_cast<juce::Button*> (editor.findChildWithID (shot.tab))) tab->onClick();
+        if (shot.waterfall)
+            if (auto* b = dynamic_cast<juce::Button*> (editor.visualiser().findChildWithID ("view_waterfall"))) b->onClick();
+        auto& scope = editor.visualiser();
+        scope.setAnalysisActiveForTest (true);
+        Material material;
+        double now = 1000.0;
+        for (int frame = 0; frame < 75; ++frame)
         {
-            art->setToggleState (true, juce::dontSendNotification);
-            art->onClick();
+            runAudio (p, material, 1600);
+            scope.advance (now += 33.3);
         }
-        else if (auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv")); adv != nullptr && shot >= 3)
-        {
-            adv->setToggleState (true, juce::dontSendNotification);
-            adv->onClick();
-        }
-        const auto image = editor->createComponentSnapshot (editor->getLocalBounds());
-        const char* files[] { "LPC-Vocoder-TalkBox.png", "LPC-Vocoder-NuVo.png", "LPC-Vocoder-NuWah.png",
-                              "LPC-Vocoder-TalkBox-ADV.png", "LPC-Vocoder-NuVo-ADV.png",
-                              "LPC-Vocoder-TalkBox-ART.png", "LPC-Vocoder-NuVo-ART.png" };
-        const auto filename = files[shot];
-        const auto file = directory.getChildFile (filename);
+        p.meterVoice.store (0.42f);
+        p.meterCarrier.store (0.55f);
+        p.meterOutput.store (0.31f);
+        const auto image = editor.createComponentSnapshot (editor.getLocalBounds(), true, 2.0f);
+        const auto file = directory.getChildFile (shot.file);
         juce::TemporaryFile temp (file);
         bool written;
         {
             juce::FileOutputStream output (temp.getFile());
             written = output.openedOk() && juce::PNGImageFormat().writeImageToStream (image, output);
         }
-        check (written && temp.overwriteTargetFileWithTemporary(), filename);
+        check (written && temp.overwriteTargetFileWithTemporary(), shot.file);
     }
+}
+
+// GUI frame time with bloom on / off and audio callback cost with the
+// visualiser feed on / off. Software renderer, 1x and 2x (Retina) scale.
+void frameBenchmark()
+{
+    LPCVoiceLabProcessor p;
+    p.enableAllBuses();
+    p.prepareToPlay (48000, 256);
+    std::unique_ptr<juce::AudioProcessorEditor> base (p.createEditor());
+    auto& editor = asEditor (*base);
+    auto& scope = editor.visualiser();
+    scope.setAnalysisActiveForTest (true);
+    Material material;
+    const auto run = [&] (bool expanded, bool bloom, float scale, bool scopeOnly)
+    {
+        if (editor.isExpanded() != expanded)
+            if (auto* more = dynamic_cast<juce::Button*> (editor.findChildWithID ("more"))) more->onClick();
+        auto s = lpcvis::VisualSettings {};
+        if (! bloom)
+        {
+            s.values.visualBloom = s.values.ledBloom = s.values.vuBloom = 0.f;
+            for (auto& r : s.reactive.ranges) r.enabled = false;
+            s.reactive.ranges[0].enabled = s.reactive.ranges[1].enabled = true;   // motion only
+        }
+        editor.setVisualSettings (s);
+        juce::Component& target = scopeOnly ? static_cast<juce::Component&> (scope) : editor;
+        juce::Image image (juce::Image::ARGB, juce::roundToInt ((float) target.getWidth() * scale),
+                           juce::roundToInt ((float) target.getHeight() * scale), true);
+        std::vector<double> times;
+        double now = 5000.0;
+        for (int frame = 0; frame < 150; ++frame)
+        {
+            runAudio (p, material, 1600);
+            const double start = juce::Time::getMillisecondCounterHiRes();
+            scope.advance (now += 33.3);
+            {
+                juce::Graphics g (image);
+                g.addTransform (juce::AffineTransform::scale (scale));
+                // Per frame the host repaints the visualiser; full = whole editor.
+                if (scopeOnly) scope.paintEntireComponent (g, true);
+                else editor.paintEntireComponent (g, true);
+            }
+            if (frame >= 30) times.push_back (juce::Time::getMillisecondCounterHiRes() - start);
+        }
+        std::sort (times.begin(), times.end());
+        double mean = 0.0;
+        for (const double t : times) mean += t;
+        mean /= (double) times.size();
+        std::printf ("  %-9s %-6s bloom %-3s %.0fx : mean %6.2f ms   p95 %6.2f ms\n",
+                     scopeOnly ? "scope" : "editor", expanded ? "expand" : "simple", bloom ? "on" : "off",
+                     scale, mean, times[(size_t) (times.size() * 0.95)]);
+        return mean;
+    };
+    std::printf ("\nGUI frame time (analysis + paint, software renderer):\n");
+    double worst = 0.0;
+    for (const float scale : { 1.f, 2.f })
+        for (const bool bloom : { true, false })
+        {
+            worst = std::max (worst, run (false, bloom, scale, true));
+            worst = std::max (worst, run (false, bloom, scale, false));
+            worst = std::max (worst, run (true, bloom, scale, false));
+        }
+
+    std::printf ("\nAudio callback, 64-sample blocks, 48 kHz (visualiser feed off / on):\n");
+    for (const bool feed : { false, true })
+    {
+        LPCVoiceLabProcessor q;
+        q.enableAllBuses();
+        q.prepareToPlay (48000, 64);
+        q.analysisTap.active.store (feed);
+        juce::AudioBuffer<float> buffer (4, 64);
+        juce::MidiBuffer midi;
+        Material m;
+        double total = 0.0, worstBlock = 0.0;
+        constexpr int blocks = 20000;
+        for (int b = 0; b < blocks; ++b)
+        {
+            m.fill (buffer, 48000.0);
+            const double start = juce::Time::getMillisecondCounterHiRes();
+            q.processBlock (buffer, midi);
+            const double took = juce::Time::getMillisecondCounterHiRes() - start;
+            total += took;
+            worstBlock = std::max (worstBlock, took);
+            if (feed && (b & 63) == 0) q.analysisTap.discard();   // an editor draining it
+        }
+        std::printf ("  feed %-3s : mean %6.2f us / block   (budget 1333 us)\n", feed ? "on" : "off",
+                     1000.0 * total / blocks);
+    }
+    check (worst < 33.0, "GUI frame fits a 30 Hz frame budget", "worst mean " + juce::String (worst, 2).toStdString() + " ms");
+}
+
+// Alpha 0.7.0: the visualiser feed never changes the audio, the VISUAL LAB is
+// hidden until the wordmark is clicked ten times, and a reactive frame keeps
+// every target between its limits.
+void visualEngineChecks()
+{
+    const auto render = [] (bool feed)
+    {
+        LPCVoiceLabProcessor p;
+        p.enableAllBuses();
+        p.prepareToPlay (48000, 256);
+        p.analysisTap.active.store (feed);
+        std::vector<float> out;
+        renderBlocks (p, 80, out, [&] (int) { if (feed) p.analysisTap.discard(); });
+        return out;
+    };
+    check (render (false) == render (true), "visualiser feed leaves the audio bit-identical");
+
+    LPCVoiceLabProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> base (p.createEditor());
+    auto& editor = asEditor (*base);
+    auto* logo = dynamic_cast<lpcvis::HiddenUnlock*> (editor.findChildWithID ("logo"));
+    auto* lab = editor.findChildWithID ("visual_lab");
+    bool ok = logo != nullptr && lab != nullptr && ! lab->isVisible();
+    if (ok)
+    {
+        for (int i = 0; i < 9; ++i) logo->registerClick (1000 + i * 100);
+        const bool notYet = ! lab->isVisible();
+        logo->registerClick (1950);
+        ok = notYet && lab->isVisible();
+    }
+    check (ok, "VISUAL LAB hidden; opens on 10 wordmark clicks in 5 s");
+
+    lpcvis::VisualSettings s;
+    bool bounded = true;
+    for (const float energy : { 0.f, 0.3f, 1.f })
+    {
+        const auto live = lpcvis::effectiveTuning (s.values, s.reactive, energy);
+        for (size_t i = 0; i < lpcvis::reactiveTargets.size(); ++i)
+        {
+            const float v = live.*lpcvis::tuningControls()[lpcvis::reactiveTargets[i].control].value;
+            bounded = bounded && v >= s.reactive.ranges[i].low - 0.006f && v <= s.reactive.ranges[i].high + 0.006f;
+        }
+    }
+    lpcvis::VisualSettings round;
+    const bool saved = lpcvis::preferences::fromText (lpcvis::preferences::toText (s), round)
+                    && round.reactive.attackMs == 80.f && round.reactive.releaseMs == 500.f
+                    && round.reactive.strength == 1.45f && round.values.gridBrightness == 1.55f;
+    check (bounded && saved, "reactive targets stay in range; VIS-05 defaults round-trip");
 }
 
 // Alpha 0.5.4 NuVo tuning: legacy state is neutral, automation reaches NuVo
 // only, the editor shows the controls in NuVo mode, Reset restores defaults.
 void renderBlocks (LPCVoiceLabProcessor& p, int blocks, std::vector<float>& out,
-                   const std::function<void (int)>& perBlock = {})
+                   const std::function<void (int)>& perBlock)
 {
     constexpr int rate = 48000, block = 256;
     juce::AudioBuffer<float> buffer (4, block);
@@ -622,25 +841,27 @@ void nuVoTuningStateAndAutomation()
     auto* tbWidth = dynamic_cast<juce::Slider*> (editor->findChildWithID ("tb_width"));
     auto* reset = dynamic_cast<juce::Button*> (editor->findChildWithID ("tuning_reset"));
     auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv"));
-    if (width == nullptr || tbWidth == nullptr || reset == nullptr || adv == nullptr)
+    auto* more = dynamic_cast<juce::Button*> (editor->findChildWithID ("more"));
+    if (width == nullptr || tbWidth == nullptr || reset == nullptr || adv == nullptr || more == nullptr)
     {
         check (false, "Advanced Tuning editor controls present");
         return;
     }
     p.setVoiceMode (Mode::nuVo, false);
     p.voiceModeChanged.dispatchPendingMessages();
-    const bool closedByDefault = ! width->isVisible() && ! tbWidth->isVisible() && editor->getHeight() == 480;
+    const bool closedByDefault = ! width->isVisible() && ! tbWidth->isVisible()
+                              && editor->getHeight() == LPCVoiceLabEditor::kSimpleHeight;
     adv->setToggleState (true, juce::dontSendNotification);
     adv->onClick();
-    const bool nuVoPanel = width->isVisible() && ! tbWidth->isVisible() && reset->isVisible() && editor->getHeight() > 480;
+    const bool nuVoPanel = width->isVisible() && ! tbWidth->isVisible() && reset->isVisible()
+                        && editor->getHeight() == LPCVoiceLabEditor::kExpandedHeight;
     p.setVoiceMode (Mode::talkBox, false);
     p.voiceModeChanged.dispatchPendingMessages();
     const bool talkBoxPanel = ! width->isVisible() && tbWidth->isVisible();
-    adv->setToggleState (false, juce::dontSendNotification);
-    adv->onClick();
-    const bool closedAgain = ! tbWidth->isVisible() && editor->getHeight() == 480;
+    more->onClick();   // LESS
+    const bool closedAgain = ! tbWidth->isVisible() && editor->getHeight() == LPCVoiceLabEditor::kSimpleHeight;
     check (closedByDefault && nuVoPanel && talkBoxPanel && closedAgain,
-           "ADV opens the selected engine's tuning panel, hidden by default");
+           "TUNING tab opens the selected engine's tuning, hidden by default");
     p.setVoiceMode (Mode::nuVo, false);
     p.voiceModeChanged.dispatchPendingMessages();
 
@@ -747,14 +968,17 @@ void nuWahStateAndAudio()
     auto* sens = editor->findChildWithID ("nuwah_sensitivity");
     auto* natural = editor->findChildWithID ("nuwah_natural");
     auto* quality = editor->findChildWithID ("quality");
-    auto* adv = editor->findChildWithID ("adv");
+    auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv"));
+    auto* tbWidth = editor->findChildWithID ("tb_width");
+    if (adv != nullptr) adv->onClick();   // expanded, TUNING tab
     p.setVoiceMode (Mode::nuWah, false);
     p.voiceModeChanged.dispatchPendingMessages();
-    const bool wahView = sens && natural && quality && adv && sens->isVisible() && natural->isVisible()
-                      && ! quality->isVisible() && ! adv->isVisible();
+    const bool wahView = sens && natural && quality && adv && tbWidth && sens->isVisible() && natural->isVisible()
+                      && ! quality->isVisible() && ! tbWidth->isVisible();
     p.setVoiceMode (Mode::talkBox, false);
     p.voiceModeChanged.dispatchPendingMessages();
-    const bool lpcView = sens && quality && ! sens->isVisible() && quality->isVisible() && adv->isVisible();
+    const bool lpcView = sens && quality && tbWidth && ! sens->isVisible() && ! natural->isVisible()
+                      && quality->isVisible() && tbWidth->isVisible();
     bool follows = true;
     for (const auto& spec : LPCVoiceLabProcessor::nuWahFloat)
     {
@@ -817,8 +1041,9 @@ void articulationStateAndEditor()
     auto* nvRres = editor->findChildWithID ("art_nv_rres");
     auto* nvSrc = editor->findChildWithID ("art_nv_src");
     auto* reset = editor->findChildWithID ("art_reset");
+    auto* note = editor->findChildWithID ("art_note");
     const int closedHeight = editor->getHeight();
-    bool ok = art && adv && tbRres && nvRres && nvSrc && reset && ! tbRres->isVisible();
+    bool ok = art && adv && tbRres && nvRres && nvSrc && reset && note && ! tbRres->isVisible();
     if (ok)
     {
         art->setToggleState (true, juce::dontSendNotification); art->onClick();
@@ -832,7 +1057,7 @@ void articulationStateAndEditor()
         ok = ok && nvRres->isVisible() && ! adv->getToggleState();
         p.setVoiceMode (Mode::nuWah, false);
         p.voiceModeChanged.dispatchPendingMessages();
-        ok = ok && ! nvRres->isVisible() && ! art->isVisible() && editor->getHeight() == closedHeight;
+        ok = ok && ! nvRres->isVisible() && ! tbRres->isVisible() && note->isVisible() && ! reset->isVisible();
     }
     bool follows = true;
     for (const auto& spec : LPCVoiceLabProcessor::articulation)
@@ -846,7 +1071,7 @@ void articulationStateAndEditor()
             follows = follows && slider != nullptr && std::abs (slider->getValue() - target) < 0.051
                    && slider->isDoubleClickReturnEnabled();
         }
-    check (ok && follows, "ART panel follows the engine, excludes ADV, hides in NuWah; faders follow automation");
+    check (ok && follows, "ART tab follows the engine, excludes TUNING, NuWah note; faders follow automation");
 }
 
 } // namespace
@@ -877,8 +1102,11 @@ int main (int argc, char** argv)
     nuVoTuningStateAndAutomation();
     nuWahStateAndAudio();
     articulationStateAndEditor();
+    visualEngineChecks();
     if (argc == 3 && juce::String (argv[1]) == "--editor-screenshots")
         captureEditor (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
+    if (argc == 2 && juce::String (argv[1]) == "--frame-bench")
+        frameBenchmark();
 
     std::printf ("\n%s\n", failures == 0 ? "all checks passed" : "FAILURES PRESENT");
     return failures == 0 ? 0 : 1;

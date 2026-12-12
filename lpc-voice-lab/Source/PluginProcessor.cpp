@@ -197,6 +197,7 @@ void LPCVoiceLabProcessor::prepareToPlay (double sampleRate, int)
     setLatencySamples (reportedLatency);
 
     sampleRateHz = (float) juce::jmax (1.0, sampleRate);
+    analysisTap.sampleRate.store (juce::jmax (1.0, sampleRate), std::memory_order_relaxed);
     retroLP = 0.0f;
     micGainSmooth.reset (sampleRate, 0.020);
     carGainSmooth.reset (sampleRate, 0.020);
@@ -384,6 +385,14 @@ void LPCVoiceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             outR[offset + i] = y;
             outputPeak = juce::jmax (outputPeak, std::abs (y));
         }
+
+        // Visualiser feed: a copy of values already computed above, written
+        // only while an editor shows the visualiser. Output is unchanged.
+        const auto range = analysisTap.beginWrite (count);
+        for (int i = 0; i < range.count; ++i)
+            analysisTap.write (range.start + (uint32_t) i,
+                               { voiceScratch[(size_t) i], carrierScratch[(size_t) i], outL[offset + i] });
+        analysisTap.finishWrite (range);
     }
     meterVoice.store (voicePeak, std::memory_order_relaxed);
     meterCarrier.store (carrierPeak, std::memory_order_relaxed);

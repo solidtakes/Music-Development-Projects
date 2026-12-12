@@ -67,6 +67,12 @@ juce_add_plugin(LPCVoiceLab
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD     FALSE)
 
+# Alpha 0.7.0 GUI assets: the brushed aluminium panel photo and the Oswald
+# legend font (SIL Open Font License 1.1, see Assets/OFL-Oswald.txt).
+juce_add_binary_data(LPCVoiceLabAssets SOURCES
+    Assets/brushed-aluminium.jpg
+    Assets/Oswald-Regular.ttf)
+
 target_sources(LPCVoiceLab PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
@@ -80,6 +86,7 @@ target_compile_definitions(LPCVoiceLab PUBLIC
     JUCE_REPORT_APP_USAGE=0)
 
 target_link_libraries(LPCVoiceLab PRIVATE
+    LPCVoiceLabAssets
     juce::juce_audio_utils
     PUBLIC
     juce::juce_recommended_config_flags
@@ -144,6 +151,7 @@ if(TBX_BUILD_TESTS)
         JUCE_DISPLAY_SPLASH_SCREEN=0
         JUCE_REPORT_APP_USAGE=0)
     target_link_libraries(lpc_state_tests PRIVATE
+        LPCVoiceLabAssets
         juce::juce_audio_utils
         juce::juce_recommended_config_flags)
     add_test(NAME lpc_state_tests COMMAND lpc_state_tests)

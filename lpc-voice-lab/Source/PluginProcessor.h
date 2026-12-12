@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "AnalysisTap.h"
 #include "EngineSwitch.h"
 #include <array>
 
@@ -136,6 +137,10 @@ public:
     std::atomic<float> meterVoice { 0.0f };
     std::atomic<float> meterCarrier { 0.0f };
     std::atomic<float> meterOutput { 0.0f };
+
+    // Alpha 0.7.0 visualiser feed: voice, carrier and output samples, copied
+    // only while the editor's visualiser is showing. Never alters the audio.
+    lpcvis::AnalysisTap analysisTap;
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();

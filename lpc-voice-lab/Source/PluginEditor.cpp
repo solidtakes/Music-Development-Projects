@@ -1,62 +1,68 @@
 #include "PluginEditor.h"
 
+#include "BinaryData.h"
+
 #include <cmath>
+
+// Alpha 0.7.0 retro GUI. Layout and colours follow the owner-approved design
+// (simple 960 x 600, expanded 960 x 940). Parameter IDs, ranges, attachments
+// and the preset file format are unchanged from Alpha 0.6.1.
 
 namespace
 {
-    const juce::Colour graphite { 0xff191a1b };
-    const juce::Colour ink      { 0xff09090a };
-    const juce::Colour metal    { 0xff28292b };
-    const juce::Colour rim      { 0xff3b3d40 };
-    const juce::Colour paper    { 0xffedebea };
-    const juce::Colour muted    { 0xffb7b3b1 };
-    const juce::Colour red      { 0xffff503e };
-    const juce::Colour darkRed  { 0xff361611 };
+    using Mode = LPCVoiceLabProcessor::VoiceMode;
 
-    struct Fader
-    {
-        const char* id;
-        const char* caption;
-        const char* unit;
-        double scale;
-        int decimals;
-    };
+    const juce::Colour legendInk  { 0xff1c1e24 };
+    const juce::Colour captionInk { 0xff2a2c33 };
+    const juce::Colour greyInk    { 0xff4a4d55 };
+    const juce::Colour purple     { 0xff3d2f8a };
+    const juce::Colour lilac      { 0xff9b6bff };
+    const juce::Colour lilacText  { 0xffcbb6ff };
+    const juce::Colour navy       { 0xff1e1b3a };
+    const juce::Colour navySel    { 0xff2f2766 };
+    const juce::Colour screen     { 0xff04110a };
+    const juce::Colour cream      { 0xffece6dc };
+    const juce::Colour steel      { 0xff7d818a };
+    const juce::Colour column     { 0xff0b0d0e };
 
+    struct Fader { const char* id; const char* caption; const char* unit; double scale; int decimals; bool sign; };
+
+    // Six main faders, then the four TONE faders. IDs unchanged.
     constexpr std::array<Fader, 10> faders {{
-        { "micgain",   "VOICE",     "dB",  1.0, 1 },
-        { "cargain",   "CARRIER",   "dB",  1.0, 1 },
-        { "outgain",   "OUTPUT",    "dB",  1.0, 1 },
-        { "wet",       "WET",        "%", 200.0, 0 },
-        { "dry",       "DRY",        "%", 200.0, 0 },
-        { "quality",   "QUALITY",     "",   1.0, 0 },
-        { "fricative", "FRICATIVE", "dB",   1.0, 1 },
-        { "lowend",    "LOW END",    "%", 100.0, 0 },
-        { "grit",      "GRIT",       "%", 100.0, 0 },
-        { "bandwidth", "BANDWIDTH", "kHz",  0.001, 2 }
-    }};
+        { "micgain",   "MIC IN",    "dB",  1.0,   1, true },
+        { "cargain",   "CARRIER",   "dB",  1.0,   1, true },
+        { "quality",   "QUALITY",   "",    1.0,   0, false },
+        { "wet",       "WET",       "%",   200.0, 0, false },
+        { "dry",       "DRY",       "%",   200.0, 0, false },
+        { "outgain",   "OUTPUT",    "dB",  1.0,   1, true },
+        { "fricative", "FRICATIVE", "dB",  1.0,   1, true },
+        { "lowend",    "LOW END",   "%",   100.0, 0, false },
+        { "grit",      "GRIT",      "%",   100.0, 0, false },
+        { "bandwidth", "BANDWIDTH", "kHz", 0.001, 2, false } }};
+    constexpr int kMainFaders = 6;
 
-    const juce::Rectangle<int> meterArea { 738, 77, 348, 69 };
-
-    // Advanced Tuning panel (ADV). Each engine has its own controls; slot is
-    // the fader position within that engine's row.
+    // TUNING: id, caption, NuVo?, display slot.
     struct TuningSlot { const char* id; const char* caption; bool nuVo; int slot; };
     constexpr std::array<TuningSlot, 17> tuningSlots {{
-        { "nuvo_width", "WIDTH", true, 0 }, { "nuvo_nasal", "NASAL", true, 1 },
-        { "nuvo_tilt", "TILT", true, 2 }, { "nuvo_shift", "SHIFT", true, 3 },
+        { "nuvo_width", "FORMANT WIDTH", true, 0 }, { "nuvo_nasal", "NASAL REDUCE", true, 1 },
+        { "nuvo_tilt", "SPECTRAL TILT", true, 2 }, { "nuvo_shift", "FORMANT SHIFT", true, 3 },
         { "nuvo_resonance", "RESONANCE", true, 4 }, { "nuvo_presence", "PRESENCE", true, 5 },
         { "nuvo_fricative", "FRICATIVE", true, 8 },
-        { "nuvo_response", "RESPONSE", true, 6 }, { "nuvo_smoothing", "SMOOTHING", true, 7 },
-        { "tb_width", "WIDTH", false, 0 }, { "tb_nasal", "NASAL", false, 1 },
-        { "tb_tilt", "TILT", false, 2 }, { "tb_shift", "SHIFT", false, 3 },
+        { "nuvo_response", "LPC RESPONSE", true, 6 }, { "nuvo_smoothing", "LPC SMOOTHING", true, 7 },
+        { "tb_width", "FORMANT WIDTH", false, 0 }, { "tb_nasal", "NASAL REDUCE", false, 1 },
+        { "tb_tilt", "SPECTRAL TILT", false, 2 }, { "tb_shift", "FORMANT SHIFT", false, 3 },
         { "tb_resonance", "RESONANCE", false, 4 }, { "tb_presence", "PRESENCE", false, 5 },
-        { "tb_response", "RESPONSE", false, 6 }, { "tb_smoothing", "SMOOTHING", false, 7 } }};
-    constexpr int kTuningTop = 451;
+        { "tb_response", "LPC RESPONSE", false, 6 }, { "tb_smoothing", "LPC SMOOTHING", false, 7 } }};
+
     constexpr std::array<const char*, 12> artCaptions {
-        "R RES", "TRILL", "TRILL SENS", "PUNCH", "BODY", "SNAP", "DECAY",
-        "COLOUR", "BLEND", "MID FRIC", "SIBILANCE", "SENS" };
-    constexpr int kArtPitch = 74;
+        "R RESONANCE", "TRILL DEPTH", "TRILL SENS", "PLOSIVE PUNCH", "PLOSIVE BODY", "PLOSIVE SNAP",
+        "PLOSIVE DECAY", "NOISE COLOUR", "NOISE BLEND", "MID FRICATIVE", "HIGH SIBILANCE", "ART SENSITIVITY" };
+
+    // NuWah: main row uses Sens, Sweep, Mouth, Resonance, Wet, Dry; TUNING the rest.
     constexpr std::array<const char*, 10> wahCaptions {
-        "SENS", "ATTACK", "RELEASE", "SWEEP", "MOUTH", "SMOOTH", "RESON", "SIZE", "WET", "DRY" };
+        "SENS", "ATTACK", "RELEASE", "SWEEP", "MOUTH", "SMOOTHING", "RESONANCE", "FORMANT SIZE", "WET", "DRY" };
+    constexpr std::array<int, 6> wahMain { 0, 3, 4, 6, 8, 9 };
+    constexpr std::array<int, 4> wahTuning { 1, 2, 5, 7 };
 
     juce::String unitFor (const char* id)
     {
@@ -65,222 +71,771 @@ namespace
         return {};
     }
 
-    juce::Font font (float size, int style = juce::Font::plain)
+    juce::String withUnit (double value, int decimals, const juce::String& unit, bool sign)
     {
-        return juce::Font (juce::FontOptions (size, style));
+        juce::String text = (sign && value > 0.0005 ? "+" : "") + juce::String (value, decimals);
+        return unit.isEmpty() ? text : text + " " + unit;
     }
+    double parseNumber (const juce::String& input) { return input.removeCharacters ("+").trim().getDoubleValue(); }
 
-    void label (juce::Graphics& g, const juce::String& s, juce::Rectangle<int> area,
-                float size, juce::Colour colour,
-                juce::Justification align = juce::Justification::centredLeft,
-                int style = juce::Font::plain)
-    {
-        g.setColour (colour);
-        g.setFont (font (size, style));
-        g.drawFittedText (s, area, align, 1);
-    }
+    juce::String styleOf (const juce::Component& c) { return c.getProperties().getWithDefault ("style", {}).toString(); }
 
-    void buttonFace (juce::Graphics& g, juce::Button& button, bool hovered, bool pressed)
+    // Readout formatting shared by the tuning, articulation and NuWah faders.
+    void plainReadout (juce::Slider& slider, const juce::String& unit)
     {
-        const auto area = button.getLocalBounds().toFloat().reduced (0.5f);
-        const bool selected = button.getToggleState();
-        g.setColour (ink);
-        g.fillRoundedRectangle (area, 3.0f);
-        const auto face = area.withTrimmedBottom (2.0f);
-        g.setColour (pressed ? ink : selected ? juce::Colour (0xff3b1c19) : hovered ? rim : metal);
-        g.fillRoundedRectangle (face, 3.0f);
-        g.setColour (selected ? red.withAlpha (0.75f) : rim);
-        g.drawRoundedRectangle (face, 3.0f, 1.0f);
-        if (button.hasKeyboardFocus (false))
+        const bool sign = unit.startsWith ("dB") || unit == "st";
+        slider.textFromValueFunction = [unit, sign] (double v)
         {
-            g.setColour (paper);
-            g.drawRoundedRectangle (face.reduced (2.5f), 2.0f, 1.0f);
-        }
-    }
-
-    void drawDigits (juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area)
-    {
-        // Segment order: top, upper-right, lower-right, bottom, lower-left,
-        // upper-left and middle.
-        constexpr std::array<unsigned, 10> segments { 0x3f, 0x06, 0x5b, 0x4f, 0x66,
-                                                      0x6d, 0x7d, 0x07, 0x7f, 0x6f };
-        static const std::array<juce::Rectangle<float>, 7> strokes {{
-            { 2.5f, 0.0f, 7.0f, 2.1f }, { 9.5f, 2.1f, 2.1f, 7.0f },
-            { 9.5f, 11.0f, 2.1f, 7.0f }, { 2.5f, 18.0f, 7.0f, 2.1f },
-            { 0.4f, 11.0f, 2.1f, 7.0f }, { 0.4f, 2.1f, 2.1f, 7.0f },
-            { 2.5f, 9.0f, 7.0f, 2.1f }
-        }};
-        float width = 0.0f;
-        for (const auto ch : text)
-            width += ch == '.' ? 5.0f : 14.0f;
-        float x = (float) area.getCentreX() - width * 0.5f + 1.0f;
-        const float y = (float) area.getCentreY() - 10.0f;
-        for (const auto ch : text)
-        {
-            if (ch == '.')
-            {
-                g.setColour (red);
-                g.fillRect (x, y + 18.0f, 2.1f, 2.1f);
-                x += 5.0f;
-                continue;
-            }
-            const bool numeric = ch >= '0' && ch <= '9';
-            const auto mask = numeric ? segments[(size_t) (ch - '0')] : 0x40u;
-            for (size_t i = 0; i < strokes.size(); ++i)
-            {
-                const bool lit = (mask & (1u << i)) != 0;
-                if (numeric || lit)
-                {
-                    g.setColour (lit ? red : darkRed);
-                    g.fillRoundedRectangle (strokes[i].translated (x, y), 0.7f);
-                }
-            }
-            x += 14.0f;
-        }
-    }
-
-    void meter (juce::Graphics& g, const char* name, int y, float peak)
-    {
-        label (g, name, { 744, y - 3, 60, 15 }, 11.0f, muted);
-        const auto db = juce::Decibels::gainToDecibels (peak, -60.0f);
-        for (int i = 0; i < 24; ++i)
-        {
-            const bool lit = db >= -57.5f + 2.5f * (float) i;
-            g.setColour (lit ? (i < 20 ? red : juce::Colour (0xffff8273)) : darkRed);
-            g.fillRoundedRectangle (803.0f + 11.5f * (float) i, (float) y, 9.5f, 8.0f, 1.0f);
-        }
+            return withUnit (v, std::abs (v) >= 100.0 ? 0 : 1, unit, sign);
+        };
+        slider.valueFromTextFunction = [] (const juce::String& input) { return parseNumber (input); };
     }
 }
 
-GraphiteLook::GraphiteLook()
+//==============================================================================
+RetroLook::RetroLook()
 {
-    setColour (juce::ComboBox::backgroundColourId, metal);
-    setColour (juce::ComboBox::outlineColourId, rim);
-    setColour (juce::ComboBox::textColourId, paper);
-    setColour (juce::ComboBox::arrowColourId, muted);
-    setColour (juce::PopupMenu::backgroundColourId, graphite);
-    setColour (juce::PopupMenu::textColourId, paper);
-    setColour (juce::PopupMenu::highlightedBackgroundColourId, darkRed);
-    setColour (juce::PopupMenu::highlightedTextColourId, paper);
-    setColour (juce::TextButton::textColourOffId, paper);
-    setColour (juce::TextButton::textColourOnId, paper);
+    oswald = juce::Typeface::createSystemTypefaceFor (BinaryData::OswaldRegular_ttf, BinaryData::OswaldRegular_ttfSize);
+    setColour (juce::PopupMenu::backgroundColourId, juce::Colour (0xff101114));
+    setColour (juce::PopupMenu::textColourId, cream);
+    setColour (juce::PopupMenu::headerTextColourId, lilacText);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, navySel);
+    setColour (juce::PopupMenu::highlightedTextColourId, juce::Colour (0xffe9fff2));
+    setColour (juce::ComboBox::textColourId, juce::Colours::transparentBlack);
+    setColour (juce::ComboBox::backgroundColourId, juce::Colours::transparentBlack);
+    setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+    setColour (juce::TextButton::textColourOffId, captionInk);
+    setColour (juce::TextButton::textColourOnId, captionInk);
+    setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff101114));
+    setColour (juce::TextEditor::textColourId, juce::Colour (0xffe9fff2));
+    setColour (juce::TextEditor::highlightColourId, navySel);
+    setColour (juce::AlertWindow::backgroundColourId, juce::Colour (0xff101114));
+    setColour (juce::AlertWindow::textColourId, cream);
 }
 
-juce::Slider::SliderLayout GraphiteLook::getSliderLayout (juce::Slider& slider)
+juce::Font RetroLook::legend (float size) const
 {
-    auto layout = juce::LookAndFeel_V4::getSliderLayout (slider);
-    layout.sliderBounds.removeFromTop (34);
+    if (oswald != nullptr)
+        return juce::Font (juce::FontOptions (oswald).withHeight (size));
+    return juce::Font (juce::FontOptions (size, juce::Font::bold));
+}
+
+juce::Font RetroLook::mono (float size) const
+{
+    return juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), size, juce::Font::plain));
+}
+
+void RetroLook::setLedState (const lpcvis::Palette& p, float segment, float intensity, float radius, float opacity)
+{
+    pal = &p;
+    ledSegment = segment;
+    ledIntensity = intensity;
+    ledRadius = radius;
+    ledOpacity = opacity;
+}
+
+void RetroLook::drawLedRun (juce::Graphics& g, juce::Rectangle<float> first, int count, juce::Point<float> step)
+{
+    if (count <= 0 || dimmed) return;
+    auto& glow = glows[{ juce::roundToInt (first.getWidth()), juce::roundToInt (first.getHeight()),
+                         juce::roundToInt (step.x), juce::roundToInt (step.y) }];
+    glow.setTuning (ledIntensity, ledRadius, pal->ledBloom);
+    glow.setOpacity (ledOpacity);
+    glow.draw (g, first, count, step);
+}
+
+juce::Slider::SliderLayout RetroLook::getSliderLayout (juce::Slider& slider)
+{
+    if (styleOf (slider) != "led")
+        return juce::LookAndFeel_V4::getSliderLayout (slider);
+    const auto& props = slider.getProperties();
+    const int captionH = props.getWithDefault ("captionH", 18);
+    const int segs = props.getWithDefault ("segs", 16);
+    const int segH = props.getWithDefault ("segH", 5);
+    const int colW = props.getWithDefault ("colW", 34);
+    constexpr int gap = 2, pad = 4, readoutH = 16;
+    auto bounds = slider.getLocalBounds();
+    juce::Slider::SliderLayout layout;
+    layout.textBoxBounds = bounds.removeFromBottom (readoutH);
+    bounds.removeFromTop (captionH + 4);
+    const int stack = segs * segH + (segs - 1) * gap;
+    const juce::Rectangle<int> col (bounds.getCentreX() - colW / 2, bounds.getY(), colW, stack + 2 * pad);
+    layout.sliderBounds = col.reduced (pad);
     return layout;
 }
 
-juce::Label* GraphiteLook::createSliderTextBox (juce::Slider& slider)
+juce::Label* RetroLook::createSliderTextBox (juce::Slider& slider)
 {
     auto* display = juce::LookAndFeel_V4::createSliderTextBox (slider);
-    display->setComponentID ("fader-readout");
-    display->setFont (font (15.0f));
+    if (styleOf (slider) == "led")
+    {
+        display->setComponentID ("fader-readout");
+        const bool small = (int) slider.getProperties().getWithDefault ("captionH", 18) > 18;
+        display->setFont (mono (small ? 10.5f : 13.0f));
+        display->setJustificationType (juce::Justification::centred);
+        display->setColour (juce::Label::textColourId, purple);
+        display->setColour (juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+        display->setColour (juce::Label::outlineColourId, juce::Colours::transparentBlack);
+        display->setColour (juce::Label::textWhenEditingColourId, juce::Colour (0xffe9fff2));
+        display->setColour (juce::Label::backgroundWhenEditingColourId, juce::Colour (0xff101114));
+        display->setColour (juce::Label::outlineWhenEditingColourId, lilac);
+    }
     return display;
 }
 
-void GraphiteLook::drawLabel (juce::Graphics& g, juce::Label& display)
+void RetroLook::drawLabel (juce::Graphics& g, juce::Label& label)
 {
-    if (display.getComponentID() != "fader-readout")
+    if (label.getComponentID() != "fader-readout" || label.isBeingEdited())
     {
-        juce::LookAndFeel_V4::drawLabel (g, display);
+        juce::LookAndFeel_V4::drawLabel (g, label);
         return;
     }
-
-    const auto area = display.getLocalBounds();
-    g.setColour (juce::Colour (0xff100b0b));
-    g.fillRoundedRectangle (area.toFloat(), 3.0f);
-    g.setColour (darkRed);
-    g.drawRoundedRectangle (area.toFloat().reduced (0.5f), 3.0f, 1.0f);
-    if (! display.isBeingEdited())
-        drawDigits (g, display.getText(), area);
+    g.setColour (purple);
+    g.setFont (label.getFont());
+    g.drawFittedText (label.getText(), label.getLocalBounds(), juce::Justification::centred, 1, 0.8f);
 }
 
-void GraphiteLook::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h,
-                                     float position, float, float, juce::Slider::SliderStyle,
-                                     juce::Slider&)
+void RetroLook::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float minPos,
+                                  float maxPos, juce::Slider::SliderStyle style, juce::Slider& slider)
 {
-    const float centre = (float) x + (float) w * 0.5f;
-    const auto slot = juce::Rectangle<float> (centre - 3.0f, (float) y - 3.0f,
-                                              6.0f, (float) h + 6.0f);
-    g.setColour (rim);
-    g.fillRoundedRectangle (slot.expanded (1.0f), 3.0f);
-    g.setColour (ink);
-    g.fillRoundedRectangle (slot, 2.5f);
-
-    for (int i = 0; i <= 10; ++i)
+    if (styleOf (slider) != "led")
     {
-        const float lineY = (float) y + (float) h * (float) i / 10.0f;
-        const bool major = i % 5 == 0;
-        const float extent = major ? 27.0f : 22.0f;
-        g.setColour (major ? muted.withAlpha (0.7f) : rim.brighter (0.25f));
-        g.drawLine (centre - extent, lineY, centre - 16.0f, lineY);
-        g.drawLine (centre + 16.0f, lineY, centre + extent, lineY);
+        juce::LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, pos, minPos, maxPos, style, slider);
+        return;
     }
+    const auto& props = slider.getProperties();
+    const int captionH = props.getWithDefault ("captionH", 18);
+    const int segs = props.getWithDefault ("segs", 16);
+    const float segH = (float) (int) props.getWithDefault ("segH", 5);
+    constexpr float gap = 2.f, pad = 4.f;
 
-    const juce::Rectangle<float> cap (centre - 21.0f, position - 9.5f, 42.0f, 19.0f);
+    // Caption: dark condensed legend, one or two lines.
+    g.setColour (captionInk);
+    g.setFont (legend (captionH > 18 ? 12.0f : 14.5f).withExtraKerningFactor (captionH > 18 ? 0.06f : 0.14f));
+    g.drawFittedText (slider.getProperties().getWithDefault ("caption", slider.getName()).toString(),
+                      juce::Rectangle<int> (0, 0, slider.getWidth(), captionH),
+                      juce::Justification::centredBottom, captionH > 18 ? 2 : 1, 0.85f);
+
+    const juce::Rectangle<float> stack ((float) x, (float) y, (float) w, (float) h);
+    const auto outer = stack.expanded (pad);
+    g.setColour (column);
+    g.fillRoundedRectangle (outer, 3.f);
+    const bool hot = slider.isMouseOverOrDragging() && slider.isEnabled();
+    g.setColour (hot ? lilac : steel);
+    g.drawRoundedRectangle (outer.reduced (0.5f), 3.f, 1.f);
+
+    const double proportion = slider.valueToProportionOfLength (slider.getValue());
+    const int lit = dimmed ? 0 : juce::jlimit (0, segs, (int) std::lround (proportion * segs));
+    const auto segAt = [&] (int i)
+    {
+        return juce::Rectangle<float> (stack.getX(), stack.getBottom() - segH - (float) i * (segH + gap), stack.getWidth(), segH);
+    };
+    if (lit > 0)
+        drawLedRun (g, segAt (lit - 1), lit, { 0.f, segH + gap });
+    const auto on = lpcvis::segmentColour (pal->ledOn, pal->ledHot, ledSegment);
+    const auto hotOn = lpcvis::segmentColour (pal->ledHot, pal->ledHot, ledSegment);
+    const int hotFrom = segs - (segs >= 16 ? 3 : 2);
+    for (int i = 0; i < segs; ++i)
+    {
+        g.setColour (i < lit ? (i >= hotFrom ? hotOn : on) : pal->ledOff);
+        g.fillRoundedRectangle (segAt (i), 1.f);
+    }
+}
+
+void RetroLook::drawFootswitch (juce::Graphics& g, juce::Button& button, bool ledOn, bool hovered, bool pressed)
+{
+    auto b = button.getLocalBounds().toFloat();
+    const float captionH = 16.f, ledD = 10.f;
+    const float d = juce::jmin (b.getWidth() - 6.f, b.getHeight() - captionH - ledD - 18.f);
+    const auto led = juce::Rectangle<float> (ledD, ledD).withCentre ({ b.getCentreX(), b.getY() + ledD * 0.5f + 1.f });
+    if (ledOn)
+    {
+        g.setColour (pal->ledOn.withAlpha (0.28f));
+        g.fillEllipse (led.expanded (4.f));
+        g.setColour (pal->ledOn.withAlpha (0.45f));
+        g.fillEllipse (led.expanded (1.5f));
+    }
+    g.setColour (ledOn ? pal->ledOn : juce::Colour (0xff24333a));
+    g.fillEllipse (led);
+
+    auto cap = juce::Rectangle<float> (d, d).withCentre ({ b.getCentreX(), led.getBottom() + 8.f + d * 0.5f });
+    // Chrome footswitch: knurled ring, domed cap.
+    g.setColour (juce::Colour (0x33000000));
+    g.fillEllipse (cap.translated (0.f, 2.5f).expanded (1.f));
+    juce::ColourGradient ring (juce::Colour (0xfff4f5f7), cap.getX(), cap.getY(),
+                               juce::Colour (0xff8a8e95), cap.getRight(), cap.getBottom(), false);
+    g.setGradientFill (ring);
+    g.fillEllipse (cap);
+    g.setColour (juce::Colour (0xff6e727a));
+    g.drawEllipse (cap.reduced (0.75f), 1.5f);
+    const auto dome = cap.reduced (d * 0.22f).translated (0.f, pressed ? 1.f : 0.f);
+    juce::ColourGradient top (juce::Colours::white, dome.getX() + dome.getWidth() * 0.35f, dome.getY() + dome.getHeight() * 0.3f,
+                              juce::Colour (0xff9da1a8), dome.getRight(), dome.getBottom(), true);
+    g.setGradientFill (top);
+    g.fillEllipse (dome);
+    g.setColour (juce::Colour (0xff7d818a));
+    g.drawEllipse (dome, 1.f);
+    if (hovered)
+    {
+        g.setColour (lilac.withAlpha (0.6f));
+        g.drawEllipse (cap.expanded (2.f), 1.f);
+    }
+    g.setColour (captionInk);
+    g.setFont (legend (14.5f).withExtraKerningFactor (0.14f));
+    g.drawText (button.getButtonText(), b.removeFromBottom (captionH), juce::Justification::centred);
+}
+
+void RetroLook::drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,
+                                      bool hovered, bool pressed)
+{
+    const auto style = styleOf (button);
+    auto r = button.getLocalBounds().toFloat();
+    const bool on = button.getToggleState();
+    if (style == "engine")
+    {
+        if (on) { g.setColour (navySel); g.fillRoundedRectangle (r, 3.f); }
+        else if (hovered) { g.setColour (juce::Colours::white.withAlpha (0.06f)); g.fillRoundedRectangle (r, 3.f); }
+    }
+    else if (style == "outline" || style == "more")
+    {
+        if (style == "more" && on) { g.setColour (juce::Colour (0xffddd6f7)); g.fillRoundedRectangle (r.reduced (0.5f), 4.f); }
+        else if (hovered || pressed) { g.setColour (juce::Colours::white.withAlpha (pressed ? 0.35f : 0.22f)); g.fillRoundedRectangle (r.reduced (0.5f), 4.f); }
+        g.setColour (style == "more" ? purple : juce::Colour (0xff6e727a));
+        g.drawRoundedRectangle (r.reduced (0.5f), style == "more" ? 4.f : 3.f, 1.f);
+    }
+    else if (style == "tab")
+    {
+        if (on) { g.setColour (purple); g.fillRect (r.removeFromBottom (2.f)); }
+        else if (hovered) { g.setColour (greyInk.withAlpha (0.5f)); g.fillRect (r.removeFromBottom (1.f)); }
+    }
+    else if (style == "bank")
+    {
+        g.setColour (on ? purple : hovered ? greyInk.withAlpha (0.4f) : juce::Colours::transparentBlack);
+        g.fillRect (r.removeFromLeft (2.f));
+    }
+    else if (style == "tile")
+    {
+        g.setColour (on ? screen : column);
+        g.fillRoundedRectangle (r.reduced (0.5f), 3.f);
+        g.setColour (on ? lilac : hovered ? steel : greyInk);
+        g.drawRoundedRectangle (r.reduced (0.5f), 3.f, 1.f);
+    }
+    else if (style == "arrow")
+    {
+        if (hovered) { g.setColour (juce::Colour (0xff8effc0).withAlpha (0.12f)); g.fillRoundedRectangle (r.reduced (2.f), 3.f); }
+    }
+    else if (style == "footswitch")
+    {
+        drawFootswitch (g, button, true, hovered, pressed);
+    }
+    else if (style == "lab")
+    {
+        g.setColour (on ? navySel : hovered ? juce::Colour (0xff1a1c22) : juce::Colour (0xff121317));
+        g.fillRoundedRectangle (r.reduced (0.5f), 3.f);
+        g.setColour (on ? lilac : juce::Colour (0xff3a3d44));
+        g.drawRoundedRectangle (r.reduced (0.5f), 3.f, 1.f);
+    }
+    else
+        juce::LookAndFeel_V4::drawButtonBackground (g, button, juce::Colours::grey, hovered, pressed);
+}
+
+void RetroLook::drawButtonText (juce::Graphics& g, juce::TextButton& button, bool hovered, bool)
+{
+    const auto style = styleOf (button);
+    auto r = button.getLocalBounds().toFloat();
+    const bool on = button.getToggleState();
+    if (style == "footswitch") return;   // caption drawn with the switch
+    if (style == "engine")
+    {
+        auto content = r.reduced (12.f, 0.f);
+        const auto led = content.removeFromLeft (7.f).withSizeKeepingCentre (7.f, 7.f);
+        if (on)
+        {
+            g.setColour (pal->ledOn.withAlpha (0.35f));
+            g.fillEllipse (led.expanded (3.5f));
+        }
+        g.setColour (on ? pal->ledOn : juce::Colour (0xff24333a));
+        g.fillEllipse (led);
+        content.removeFromLeft (7.f);
+        g.setColour (on ? juce::Colour (0xffe9fff2) : juce::Colour (0xffc4bfe6));
+        g.setFont (legend (15.5f).withExtraKerningFactor (0.12f));
+        g.drawText (button.getButtonText(), content, juce::Justification::centredLeft);
+        return;
+    }
+    if (style == "arrow")
+    {
+        const auto c = r.getCentre();
+        juce::Path p;
+        const float s = 4.5f, dir = button.getButtonText() == "<" ? -1.f : 1.f;
+        p.startNewSubPath (c.x - dir * s * 0.6f, c.y - s);
+        p.lineTo (c.x + dir * s * 0.6f, c.y);
+        p.lineTo (c.x - dir * s * 0.6f, c.y + s);
+        g.setColour (juce::Colour (0xff8effc0).withAlpha (hovered ? 1.f : 0.8f));
+        g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        return;
+    }
+    if (style == "tile")
+    {
+        const auto& props = button.getProperties();
+        auto inner = r.reduced (8.f, 6.f);
+        g.setFont (mono (11.f));
+        g.setColour (on ? lilacText : juce::Colour (0xff8f949b));
+        g.drawText (props["no"].toString() + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + props["kind"].toString(),
+                    inner.removeFromTop (14.f), juce::Justification::centredLeft);
+        const auto name = button.getButtonText();
+        g.setFont (mono (12.5f));
+        auto line = inner.removeFromBottom (16.f);
+        if (on)
+        {
+            g.setColour (pal->ledOn.withAlpha (0.25f));
+            for (const auto& o : { juce::Point<float> (-1.f, 0.f), { 1.f, 0.f }, { 0.f, -1.f }, { 0.f, 1.f } })
+                g.drawText (name, line.translated (o.x, o.y), juce::Justification::centredLeft);
+        }
+        const bool empty = props["empty"];
+        g.setColour (on ? pal->ledOn : empty ? juce::Colour (0xff5a5f66) : juce::Colour (0xffc9cdd2));
+        g.drawText (name, line, juce::Justification::centredLeft);
+        return;
+    }
+    juce::Colour ink = captionInk;
+    float size = 14.5f, kerning = 0.14f;
+    auto justification = juce::Justification::centred;
+    if (style == "tab") { ink = on ? purple : greyInk; size = 15.5f; kerning = 0.16f; }
+    else if (style == "bank") { ink = on ? purple : greyInk; size = 13.5f; kerning = 0.12f; justification = juce::Justification::centredLeft; r.removeFromLeft (8.f); }
+    else if (style == "more") { ink = legendInk; size = 15.5f; kerning = 0.16f; }
+    else if (style == "outline") { size = 13.5f; }
+    else if (style == "lab") { ink = on ? juce::Colour (0xffe9fff2) : juce::Colour (0xffb9b4c9); size = 13.5f; kerning = 0.10f; }
     g.setColour (ink);
-    g.fillRoundedRectangle (cap.translated (0.0f, 2.0f), 3.0f);
-    g.setColour (metal);
-    g.fillRoundedRectangle (cap, 3.0f);
-    g.setColour (rim.brighter (0.18f));
-    g.drawRoundedRectangle (cap.reduced (0.5f), 3.0f, 1.0f);
-    g.setColour (red.withAlpha (0.20f));
-    g.fillRect (centre - 17.0f, position - 2.5f, 34.0f, 5.0f);
-    g.setColour (red);
-    g.fillRect (centre - 16.0f, position - 0.75f, 32.0f, 1.5f);
+    g.setFont (legend (size).withExtraKerningFactor (kerning));
+    auto text = button.getButtonText();
+    if (style == "bank") text = text.toUpperCase();
+    if (style == "more")
+    {
+        auto content = r.withSizeKeepingCentre (r.getWidth() - 20.f, r.getHeight());
+        auto chevron = content.removeFromRight (10.f).withSizeKeepingCentre (10.f, 10.f);
+        g.drawText (text, content, juce::Justification::centred);
+        juce::Path p;
+        const float y0 = on ? chevron.getBottom() - 3.5f : chevron.getY() + 3.5f, y1 = on ? chevron.getY() + 3.5f : chevron.getBottom() - 3.5f;
+        p.startNewSubPath (chevron.getX() + 2.f, y0);
+        p.lineTo (chevron.getCentreX(), y1);
+        p.lineTo (chevron.getRight() - 2.f, y0);
+        g.strokePath (p, juce::PathStrokeType (1.5f));
+        return;
+    }
+    g.drawText (text, r, justification);
 }
 
-void GraphiteLook::drawButtonBackground (juce::Graphics& g, juce::Button& button,
-                                         const juce::Colour&, bool hovered, bool pressed)
+void RetroLook::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button, bool hovered, bool pressed)
 {
-    buttonFace (g, button, hovered, pressed);
+    const auto style = styleOf (button);
+    if (style == "footswitch")
+    {
+        // BYPASS: the LED shows the effect is engaged.
+        drawFootswitch (g, button, ! button.getToggleState(), hovered, pressed);
+        return;
+    }
+    if (style == "switch")
+    {
+        const auto b = button.getLocalBounds();
+        const int captionH = 28;
+        g.setColour (captionInk);
+        g.setFont (legend (12.0f).withExtraKerningFactor (0.06f));
+        g.drawFittedText (button.getButtonText(), b.withHeight (captionH), juce::Justification::centredBottom, 2, 0.85f);
+        const bool state = button.getToggleState();
+        const float optH = 20.f, gap = 3.f;
+        const juce::Rectangle<float> area (b.getCentreX() - 28.f, (float) captionH + 4.f + (104.f - 2 * optH - gap) * 0.5f, 56.f, 2 * optH + gap);
+        const char* names[] { "OFF", "ON" };
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto opt = area.withHeight (optH).translated (0.f, (float) i * (optH + gap));
+            const bool sel = (i == 1) == state;
+            g.setColour (sel ? navySel : column);
+            g.fillRoundedRectangle (opt, 2.f);
+            g.setColour (sel ? lilac : (hovered ? juce::Colour (0xff9aa0a8) : steel));
+            g.drawRoundedRectangle (opt.reduced (0.5f), 2.f, 1.f);
+            g.setColour (sel ? juce::Colour (0xffe9fff2) : juce::Colour (0xff9aa0a8));
+            g.setFont (mono (11.f));
+            g.drawText (names[i], opt, juce::Justification::centred);
+        }
+        return;
+    }
+    juce::LookAndFeel_V4::drawToggleButton (g, button, hovered, pressed);
 }
 
-void GraphiteLook::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
-                                     bool hovered, bool pressed)
+void RetroLook::drawComboBox (juce::Graphics& g, int width, int height, bool, int, int, int, int, juce::ComboBox& box)
 {
-    buttonFace (g, button, hovered, pressed);
-    const auto area = button.getLocalBounds();
-    label (g, button.getButtonText(), area.withTrimmedLeft (12).withTrimmedRight (22),
-           13.0f, paper, juce::Justification::centredLeft, juce::Font::bold);
-    g.setColour (button.getToggleState() ? red : darkRed);
-    g.fillRoundedRectangle ((float) area.getRight() - 18.0f,
-                            (float) area.getCentreY() - 3.0f, 6.0f, 6.0f, 1.0f);
+    if (styleOf (box) != "screen") return;
+    // Green preset screen: glowing text over the screen drawn by the editor.
+    const auto text = box.getText().isNotEmpty() ? box.getText() : box.getTextWhenNothingSelected();
+    const juce::Rectangle<float> area (0.f, 0.f, (float) width, (float) height);
+    g.setFont (mono (21.f).withExtraKerningFactor (0.06f));
+    g.setColour (pal->ledOn.withAlpha (0.16f));
+    for (const auto& o : { juce::Point<float> (-1.5f, 0.f), { 1.5f, 0.f }, { 0.f, -1.5f }, { 0.f, 1.5f } })
+        g.drawFittedText (text, area.translated (o.x, o.y).toNearestInt(), juce::Justification::centred, 1, 0.7f);
+    g.setColour (pal->ledOn.withAlpha (0.35f));
+    g.drawFittedText (text, area.expanded (0.5f).toNearestInt(), juce::Justification::centred, 1, 0.7f);
+    g.setColour (pal->ledOn);
+    g.drawFittedText (text, area.toNearestInt(), juce::Justification::centred, 1, 0.7f);
+}
+
+void RetroLook::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
+{
+    // Both custom boxes draw their own text; the internal label stays hidden.
+    if (styleOf (box) == "screen" || dynamic_cast<ChoiceBox*> (&box) != nullptr)
+    {
+        label.setBounds ({});
+        return;
+    }
+    juce::LookAndFeel_V4::positionComboBoxText (box, label);
+}
+
+//==============================================================================
+juce::Rectangle<float> ChoiceBox::optionArea() const
+{
+    const int n = juce::jmax (1, getNumItems());
+    const float optH = 20.f, gap = 3.f;
+    const float total = (float) n * optH + (float) (n - 1) * gap;
+    return { (float) getWidth() * 0.5f - 28.f, 32.f + (104.f - total) * 0.5f, 56.f, total };
+}
+
+void ChoiceBox::paint (juce::Graphics& g)
+{
+    g.setColour (captionInk);
+    g.setFont (look.legend (12.0f).withExtraKerningFactor (0.06f));
+    g.drawFittedText (caption, juce::Rectangle<int> (0, 0, getWidth(), 28), juce::Justification::centredBottom, 2, 0.85f);
+    const auto area = optionArea();
+    const float optH = 20.f, gap = 3.f;
+    for (int i = 0; i < getNumItems(); ++i)
+    {
+        const auto opt = area.withHeight (optH).translated (0.f, (float) i * (optH + gap));
+        const bool sel = getSelectedItemIndex() == i;
+        g.setColour (sel ? navySel : column);
+        g.fillRoundedRectangle (opt, 2.f);
+        g.setColour (sel ? lilac : (isMouseOver() ? juce::Colour (0xff9aa0a8) : steel));
+        g.drawRoundedRectangle (opt.reduced (0.5f), 2.f, 1.f);
+        g.setColour (sel ? juce::Colour (0xffe9fff2) : juce::Colour (0xff9aa0a8));
+        g.setFont (look.mono (11.f));
+        g.drawText (i < shortNames.size() ? shortNames[i] : getItemText (i), opt, juce::Justification::centred);
+    }
+}
+
+void ChoiceBox::mouseDown (const juce::MouseEvent& e)
+{
+    const auto area = optionArea();
+    const float pitch = 23.f;
+    const int index = (int) std::floor ((e.position.y - area.getY() + 1.5f) / pitch);
+    if (index >= 0 && index < getNumItems() && e.position.y >= area.getY() - 4.f && e.position.y <= area.getBottom() + 4.f)
+        setSelectedItemIndex (index, juce::sendNotificationSync);
+    repaint();
+}
+
+//==============================================================================
+LevelMeters::LevelMeters (LPCVoiceLabProcessor& p, RetroLook& l) : processor (p), look (l)
+{
+    setComponentID ("meters");
+    setInterceptsMouseClicks (false, false);
+}
+
+void LevelMeters::setGlow (float intensity, float radius, float opacity, float seg)
+{
+    glow.setTuning (intensity, radius, look.palette().ledBloom);
+    glow.setOpacity (opacity);
+    segment = seg;
+}
+
+void LevelMeters::timerCallback()
+{
+    const float peaks[] { processor.meterVoice.load (std::memory_order_relaxed),
+                          processor.meterCarrier.load (std::memory_order_relaxed),
+                          processor.meterOutput.load (std::memory_order_relaxed) };
+    bool changed = false;
+    for (size_t i = 0; i < 3; ++i)
+    {
+        const float level = juce::jlimit (0.f, 1.f, (juce::Decibels::gainToDecibels (peaks[i], -60.f) + 60.f) / 60.f);
+        const float next = level >= shown[i] ? level : juce::jmax (level, shown[i] - 0.035f);
+        changed = changed || std::abs (next - shown[i]) > 0.001f;
+        shown[i] = next;
+    }
+    if (changed) repaint();
+}
+
+void LevelMeters::paint (juce::Graphics& g)
+{
+    const auto& p = look.palette();
+    constexpr int segs = 14;
+    const char* names[] { "VOICE", "CARRIER", "OUTPUT" };
+    const float rowH = 8.f, rowPitch = 22.f, labelW = 58.f, gap = 2.f;
+    const float segW = ((float) getWidth() - labelW - 8.f - gap * (segs - 1)) / segs;
+    const auto on = lpcvis::segmentColour (p.ledOn, p.ledHot, segment);
+    for (int row = 0; row < 3; ++row)
+    {
+        const float y = 7.f + (float) row * rowPitch;
+        g.setColour (captionInk);
+        g.setFont (look.legend (13.5f).withExtraKerningFactor (0.12f));
+        g.drawText (names[row], juce::Rectangle<float> (0.f, y - 5.f, labelW, rowH + 10.f), juce::Justification::centredLeft);
+        const int lit = juce::roundToInt (shown[(size_t) row] * segs);
+        const float x0 = labelW + 8.f;
+        if (lit > 0)
+            glow.draw (g, { x0, y, segW, rowH }, lit, { segW + gap, 0.f });
+        for (int s = 0; s < segs; ++s)
+        {
+            g.setColour (s < lit ? (s >= segs - 2 ? p.ledHot : on) : p.ledOff);
+            g.fillRoundedRectangle (x0 + (float) s * (segW + gap), y, segW, rowH, 1.f);
+        }
+    }
+}
+
+//==============================================================================
+VisualLabPanel::VisualLabPanel (RetroLook& l) : look (l)
+{
+    setComponentID ("visual_lab");
+    setTitle ("Visual Lab");
+    for (auto* b : { &lookTab, &reactTab, &closeButton, &copyButton, &resetButton })
+    {
+        b->getProperties().set ("style", "lab");
+        addAndMakeVisible (*b);
+    }
+    lookTab.onClick = [this] { showTab (false); };
+    reactTab.onClick = [this] { showTab (true); };
+    closeButton.onClick = [this] { if (onClose) onClose(); };
+    copyButton.onClick = [this] { juce::SystemClipboard::copyTextToClipboard (lpcvis::describe (settings)); };
+    resetButton.onClick = [this]
+    {
+        lpcvis::VisualSettings fresh;
+        setSettings (fresh);
+        push();
+    };
+    for (size_t i = 0; i < paletteButtons.size(); ++i)
+    {
+        auto& b = paletteButtons[i];
+        b.setButtonText (lpcvis::palettes()[i].name);
+        b.getProperties().set ("style", "lab");
+        b.onClick = [this, i] { settings.palette = (int) i; setSettings (settings); push(); };
+        addAndMakeVisible (b);
+    }
+    for (size_t i = 0; i < sourceButtons.size(); ++i)
+    {
+        auto& b = sourceButtons[i];
+        b.setButtonText (lpcvis::sourceName ((lpcvis::EnergySource) i));
+        b.getProperties().set ("style", "lab");
+        b.onClick = [this, i] { settings.reactive.source = (lpcvis::EnergySource) i; setSettings (settings); push(); };
+        addAndMakeVisible (b);
+    }
+    const auto styleSlider = [] (juce::Slider& s, double lo, double hi, double step)
+    {
+        s.setSliderStyle (juce::Slider::LinearHorizontal);
+        s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 20);
+        s.setRange (lo, hi, step);
+        s.setColour (juce::Slider::trackColourId, juce::Colour (0xff6a4fd0));
+        s.setColour (juce::Slider::thumbColourId, lilac);
+        s.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff22242a));
+        s.setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xffe9fff2));
+        s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        s.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff121317));
+    };
+    for (size_t i = 0; i < lookSliders.size(); ++i)
+    {
+        const auto& c = lpcvis::tuningControls()[i];
+        styleSlider (lookSliders[i], c.low, c.high, 0.01);
+        lookSliders[i].setComponentID (c.id);
+        lookSliders[i].onValueChange = [this, i]
+        {
+            if (updating) return;
+            settings.values.*lpcvis::tuningControls()[i].value = (float) lookSliders[i].getValue();
+            push();
+        };
+        lookLabels[i].setText (juce::String (c.name).toUpperCase(), juce::dontSendNotification);
+        addAndMakeVisible (lookSliders[i]);
+        addAndMakeVisible (lookLabels[i]);
+    }
+    const char* motionNames[] { "RESPONSE STRENGTH", "ATTACK (ms)", "RELEASE (ms)" };
+    styleSlider (motionSliders[0], 0.0, 2.0, 0.01);
+    styleSlider (motionSliders[1], 10.0, 500.0, 1.0);
+    styleSlider (motionSliders[2], 50.0, 2000.0, 1.0);
+    for (size_t i = 0; i < 3; ++i)
+    {
+        motionLabels[i].setText (motionNames[i], juce::dontSendNotification);
+        motionSliders[i].onValueChange = [this]
+        {
+            if (updating) return;
+            settings.reactive.strength = (float) motionSliders[0].getValue();
+            settings.reactive.attackMs = (float) motionSliders[1].getValue();
+            settings.reactive.releaseMs = (float) motionSliders[2].getValue();
+            push();
+        };
+        addChildComponent (motionSliders[i]);
+        addChildComponent (motionLabels[i]);
+    }
+    for (size_t i = 0; i < rangeOn.size(); ++i)
+    {
+        const auto& c = lpcvis::tuningControls()[lpcvis::reactiveTargets[i].control];
+        rangeOn[i].setButtonText (juce::String (c.name).toUpperCase());
+        rangeOn[i].setColour (juce::ToggleButton::textColourId, cream);
+        rangeOn[i].setColour (juce::ToggleButton::tickColourId, lilac);
+        styleSlider (rangeLow[i], c.low, c.high, 0.01);
+        styleSlider (rangeHigh[i], c.low, c.high, 0.01);
+        const auto update = [this, i]
+        {
+            if (updating) return;
+            auto& r = settings.reactive.ranges[i];
+            r.enabled = rangeOn[i].getToggleState();
+            r.low = (float) rangeLow[i].getValue();
+            r.high = (float) rangeHigh[i].getValue();
+            push();
+        };
+        rangeOn[i].onClick = update;
+        rangeLow[i].onValueChange = update;
+        rangeHigh[i].onValueChange = update;
+        addChildComponent (rangeOn[i]);
+        addChildComponent (rangeLow[i]);
+        addChildComponent (rangeHigh[i]);
+    }
+    for (auto* label : { &lookLabels[0] })
+        juce::ignoreUnused (label);
+    for (auto& label : lookLabels) { label.setColour (juce::Label::textColourId, cream); label.setFont (look.legend (13.f)); }
+    for (auto& label : motionLabels) { label.setColour (juce::Label::textColourId, cream); label.setFont (look.legend (13.f)); }
+    showTab (false);
+}
+
+void VisualLabPanel::setSettings (const lpcvis::VisualSettings& s)
+{
+    const juce::ScopedValueSetter<bool> guard (updating, true);
+    settings = s;
+    for (size_t i = 0; i < lookSliders.size(); ++i)
+        lookSliders[i].setValue (settings.values.*lpcvis::tuningControls()[i].value, juce::dontSendNotification);
+    motionSliders[0].setValue (settings.reactive.strength, juce::dontSendNotification);
+    motionSliders[1].setValue (settings.reactive.attackMs, juce::dontSendNotification);
+    motionSliders[2].setValue (settings.reactive.releaseMs, juce::dontSendNotification);
+    for (size_t i = 0; i < rangeOn.size(); ++i)
+    {
+        rangeOn[i].setToggleState (settings.reactive.ranges[i].enabled, juce::dontSendNotification);
+        rangeLow[i].setValue (settings.reactive.ranges[i].low, juce::dontSendNotification);
+        rangeHigh[i].setValue (settings.reactive.ranges[i].high, juce::dontSendNotification);
+    }
+    for (size_t i = 0; i < paletteButtons.size(); ++i)
+        paletteButtons[i].setToggleState ((int) i == settings.palette, juce::dontSendNotification);
+    for (size_t i = 0; i < sourceButtons.size(); ++i)
+        sourceButtons[i].setToggleState ((int) i == (int) settings.reactive.source, juce::dontSendNotification);
+    repaint();
+}
+
+void VisualLabPanel::push()
+{
+    if (onChange) onChange (settings);
+}
+
+void VisualLabPanel::showTab (bool reactiveTab)
+{
+    reactive = reactiveTab;
+    lookTab.setToggleState (! reactive, juce::dontSendNotification);
+    reactTab.setToggleState (reactive, juce::dontSendNotification);
+    for (auto& b : paletteButtons) b.setVisible (! reactive);
+    for (auto& s : lookSliders) s.setVisible (! reactive);
+    for (auto& l : lookLabels) l.setVisible (! reactive);
+    for (auto& b : sourceButtons) b.setVisible (reactive);
+    for (auto& s : motionSliders) s.setVisible (reactive);
+    for (auto& l : motionLabels) l.setVisible (reactive);
+    for (size_t i = 0; i < rangeOn.size(); ++i)
+    {
+        rangeOn[i].setVisible (reactive);
+        rangeLow[i].setVisible (reactive);
+        rangeHigh[i].setVisible (reactive);
+    }
+    repaint();
+}
+
+void VisualLabPanel::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xf20b0c0f));
+    g.fillRoundedRectangle (r, 6.f);
+    g.setColour (lilac);
+    g.drawRoundedRectangle (r.reduced (0.5f), 6.f, 1.f);
+    g.setColour (lilacText);
+    g.setFont (look.legend (18.f).withExtraKerningFactor (0.24f));
+    g.drawText ("VISUAL LAB", juce::Rectangle<int> (16, 10, 200, 26), juce::Justification::centredLeft);
+    g.setColour (juce::Colour (0xff8a847c));
+    g.setFont (look.mono (10.5f));
+    g.drawText (reactive ? "SOURCE" : "PALETTE", juce::Rectangle<int> (16, 50, 100, 26), juce::Justification::centredLeft);
+    if (reactive)
+    {
+        g.drawText ("TARGET", juce::Rectangle<int> (16, 182, 200, 16), juce::Justification::centredLeft);
+        g.drawText ("MIN", juce::Rectangle<int> (236, 182, 160, 16), juce::Justification::centredLeft);
+        g.drawText ("MAX", juce::Rectangle<int> (412, 182, 160, 16), juce::Justification::centredLeft);
+    }
+    g.drawText ("Saved on this computer only. Not in presets or automation.",
+                juce::Rectangle<int> (16, getHeight() - 30, 360, 20), juce::Justification::centredLeft);
+}
+
+void VisualLabPanel::resized()
+{
+    lookTab.setBounds (180, 12, 80, 24);
+    reactTab.setBounds (266, 12, 96, 24);
+    closeButton.setBounds (getWidth() - 86, 12, 70, 24);
+    for (size_t i = 0; i < paletteButtons.size(); ++i)
+        paletteButtons[i].setBounds (110 + (int) i * 130, 50, 122, 26);
+    for (size_t i = 0; i < sourceButtons.size(); ++i)
+        sourceButtons[i].setBounds (110 + (int) i * 96, 50, 88, 26);
+    for (size_t i = 0; i < lookSliders.size(); ++i)
+    {
+        const int y = 88 + (int) i * 30;
+        lookLabels[i].setBounds (12, y, 220, 26);
+        lookSliders[i].setBounds (232, y, getWidth() - 248, 26);
+    }
+    for (size_t i = 0; i < motionSliders.size(); ++i)
+    {
+        const int y = 88 + (int) i * 30;
+        motionLabels[i].setBounds (12, y, 220, 26);
+        motionSliders[i].setBounds (232, y, getWidth() - 248, 26);
+    }
+    for (size_t i = 0; i < rangeOn.size(); ++i)
+    {
+        const int y = 202 + (int) i * 32;
+        rangeOn[i].setBounds (12, y, 220, 26);
+        rangeLow[i].setBounds (232, y, 170, 26);
+        rangeHigh[i].setBounds (408, y, getWidth() - 424, 26);
+    }
+    copyButton.setBounds (getWidth() - 236, getHeight() - 36, 110, 26);
+    resetButton.setBounds (getWidth() - 118, getHeight() - 36, 102, 26);
+}
+
+//==============================================================================
+void LPCVoiceLabEditor::setupFader (LedFader& slider, const juce::String& id, const juce::String& caption, bool main)
+{
+    slider.setComponentID (id);
+    slider.setName (processor.apvts.getParameter (id)->getName (64));
+    slider.setTitle (slider.getName());
+    slider.getProperties().set ("style", "led");
+    slider.getProperties().set ("caption", caption);
+    slider.getProperties().set ("captionH", main ? 18 : 28);
+    slider.getProperties().set ("segs", 16);
+    slider.getProperties().set ("segH", main ? 5 : 4);
+    slider.getProperties().set ("colW", main ? 34 : 26);
+    slider.setSliderStyle (juce::Slider::LinearVertical);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, main ? 92 : 64, 16);
+    slider.setColour (juce::Slider::textBoxTextColourId, purple);
+    slider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+    slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    slider.setMouseDragSensitivity (220);
 }
 
 LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
-    : juce::AudioProcessorEditor (&p), processor (p)
+    : juce::AudioProcessorEditor (&p), processor (p), scope (p.analysisTap), meters (p, skin), visualLab (skin)
 {
     setOpaque (true);
     setLookAndFeel (&skin);
+    aluminium = juce::ImageCache::getFromMemory (BinaryData::brushedaluminium_jpg, BinaryData::brushedaluminium_jpgSize);
 
     for (size_t i = 0; i < controls.size(); ++i)
     {
         auto& slider = controls[i];
         const auto spec = faders[i];
-        slider.setLookAndFeel (&skin);
-        slider.setComponentID (spec.id);
-        slider.setName (processor.apvts.getParameter (spec.id)->getName (64));
-        slider.setTitle (slider.getName());
+        setupFader (slider, spec.id, spec.caption, i < (size_t) kMainFaders);
         slider.setDescription (spec.unit);
-        slider.setSliderStyle (juce::Slider::LinearVertical);
-        slider.setTextBoxStyle (juce::Slider::TextBoxAbove, false, 70, 34);
-        slider.setColour (juce::Slider::textBoxTextColourId, paper);
-        slider.setColour (juce::Slider::textBoxBackgroundColourId, ink);
-        slider.setColour (juce::Slider::textBoxOutlineColourId, red.withAlpha (0.75f));
-        addAndMakeVisible (slider);
-
-        attachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>
-            (processor.apvts, spec.id, slider);
+        addChildComponent (slider);
+        attachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, spec.id, slider);
         if (juce::StringRef (spec.id) == juce::StringRef ("quality"))
         {
-            slider.textFromValueFunction = [] (double value)
-            {
-                return juce::String (juce::roundToInt (5.0 + 95.0 * value * value));
-            };
+            slider.textFromValueFunction = [] (double value) { return juce::String (juce::roundToInt (5.0 + 95.0 * value * value)); };
             slider.valueFromTextFunction = [] (const juce::String& input)
             {
                 return std::sqrt (juce::jlimit (0.0, 1.0, (input.getDoubleValue() - 5.0) / 95.0));
@@ -290,12 +845,9 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
         {
             slider.textFromValueFunction = [spec] (double value)
             {
-                return juce::String (value * spec.scale, spec.decimals);
+                return withUnit (value * spec.scale, spec.decimals, spec.unit, spec.sign);
             };
-            slider.valueFromTextFunction = [spec] (const juce::String& input)
-            {
-                return input.getDoubleValue() / spec.scale;
-            };
+            slider.valueFromTextFunction = [spec] (const juce::String& input) { return parseNumber (input) / spec.scale; };
         }
         slider.updateText();
     }
@@ -304,43 +856,25 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
     {
         auto& slider = tuningControls[i];
         const auto& spec = tuningSlots[i];
-        slider.setLookAndFeel (&skin);
-        slider.setComponentID (spec.id);
-        slider.setName (processor.apvts.getParameter (spec.id)->getName (64));
-        slider.setTitle (slider.getName());
+        setupFader (slider, spec.id, spec.caption, false);
         slider.setDescription (unitFor (spec.id));
-        slider.setSliderStyle (juce::Slider::LinearVertical);
-        slider.setTextBoxStyle (juce::Slider::TextBoxAbove, false, 70, 34);
-        slider.setColour (juce::Slider::textBoxTextColourId, paper);
-        slider.setColour (juce::Slider::textBoxBackgroundColourId, ink);
-        slider.setColour (juce::Slider::textBoxOutlineColourId, red.withAlpha (0.75f));
         addChildComponent (slider);
         // The attachment also sets double-click to the parameter default.
-        tuningAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>
-            (processor.apvts, spec.id, slider);
-        slider.textFromValueFunction = [] (double value) { return juce::String (value, 1); };
-        slider.valueFromTextFunction = [] (const juce::String& input) { return input.getDoubleValue(); };
+        tuningAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, spec.id, slider);
+        plainReadout (slider, unitFor (spec.id));
         slider.updateText();
     }
+
     for (size_t i = 0; i < wahControls.size(); ++i)
     {
         auto& slider = wahControls[i];
         const auto& spec = LPCVoiceLabProcessor::nuWahFloat[i];
-        slider.setLookAndFeel (&skin);
-        slider.setComponentID (spec.id);
-        slider.setName (processor.apvts.getParameter (spec.id)->getName (64));
-        slider.setTitle (slider.getName());
+        const bool main = std::find (wahMain.begin(), wahMain.end(), (int) i) != wahMain.end();
+        setupFader (slider, spec.id, wahCaptions[i], main);
         slider.setDescription (spec.unit);
-        slider.setSliderStyle (juce::Slider::LinearVertical);
-        slider.setTextBoxStyle (juce::Slider::TextBoxAbove, false, 70, 34);
-        slider.setColour (juce::Slider::textBoxTextColourId, paper);
-        slider.setColour (juce::Slider::textBoxBackgroundColourId, ink);
-        slider.setColour (juce::Slider::textBoxOutlineColourId, red.withAlpha (0.75f));
         addChildComponent (slider);
-        wahAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>
-            (processor.apvts, spec.id, slider);
-        slider.textFromValueFunction = [] (double value) { return juce::String (value, std::abs (value) >= 100.0 ? 0 : 1); };
-        slider.valueFromTextFunction = [] (const juce::String& input) { return input.getDoubleValue(); };
+        wahAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, spec.id, slider);
+        plainReadout (slider, spec.unit);
         slider.updateText();
     }
     {
@@ -348,6 +882,7 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
         for (size_t i = 0; i < 3; ++i)
         {
             switches[i]->setComponentID (LPCVoiceLabProcessor::nuWahSwitch[i].first);
+            switches[i]->getProperties().set ("style", "switch");
             addChildComponent (*switches[i]);
             wahSwitchAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>
                 (processor.apvts, LPCVoiceLabProcessor::nuWahSwitch[i].first, *switches[i]);
@@ -356,110 +891,83 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
 
     for (size_t i = 0; i < artControls.size(); ++i)
     {
-        const auto engine = i < 12 ? LPCVoiceLabProcessor::VoiceMode::talkBox : LPCVoiceLabProcessor::VoiceMode::nuVo;
+        const auto engine = i < 12 ? Mode::talkBox : Mode::nuVo;
         const auto& spec = LPCVoiceLabProcessor::articulation[i % 12];
         const auto id = LPCVoiceLabProcessor::artId (engine, spec.key);
         auto& slider = artControls[i];
-        slider.setLookAndFeel (&skin);
-        slider.setComponentID (id);
-        slider.setName (processor.apvts.getParameter (id)->getName (64));
-        slider.setTitle (slider.getName());
+        setupFader (slider, id, artCaptions[i % 12], false);
         slider.setDescription (spec.unit);
-        slider.setSliderStyle (juce::Slider::LinearVertical);
-        slider.setTextBoxStyle (juce::Slider::TextBoxAbove, false, 64, 34);
-        slider.setColour (juce::Slider::textBoxTextColourId, paper);
-        slider.setColour (juce::Slider::textBoxBackgroundColourId, ink);
-        slider.setColour (juce::Slider::textBoxOutlineColourId, red.withAlpha (0.75f));
         addChildComponent (slider);
-        artAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>
-            (processor.apvts, id, slider);
-        slider.textFromValueFunction = [] (double value) { return juce::String (value, std::abs (value) >= 100.0 ? 0 : 1); };
-        slider.valueFromTextFunction = [] (const juce::String& input) { return input.getDoubleValue(); };
+        artAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, id, slider);
+        plainReadout (slider, spec.unit);
         slider.updateText();
     }
     for (size_t e = 0; e < 2; ++e)
     {
-        const auto id = LPCVoiceLabProcessor::artId (e == 0 ? LPCVoiceLabProcessor::VoiceMode::talkBox
-                                                            : LPCVoiceLabProcessor::VoiceMode::nuVo, "src");
-        artSource[e].setComponentID (id);
-        artSource[e].setTitle (processor.apvts.getParameter (id)->getName (64));
-        artSource[e].addItemList ({ "MIC", "WHITE", "PINK", "HYBRID" }, 1);
-        addChildComponent (artSource[e]);
-        artSourceAttachments[e] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>
-            (processor.apvts, id, artSource[e]);
+        const auto id = LPCVoiceLabProcessor::artId (e == 0 ? Mode::talkBox : Mode::nuVo, "src");
+        artSource[e] = std::make_unique<ChoiceBox> (skin);
+        auto& box = *artSource[e];
+        box.setComponentID (id);
+        box.setTitle (processor.apvts.getParameter (id)->getName (64));
+        box.caption = "FRIC SOURCE";
+        box.addItemList ({ "MIC", "WHITE", "PINK", "HYBRID" }, 1);
+        box.shortNames = { "MIC", "WHT", "PNK", "HYB" };
+        addChildComponent (box);
+        artSourceAttachments[e] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, id, box);
     }
-    resetArticulation.setComponentID ("art_reset");
-    resetArticulation.setTitle ("Reset articulation of the selected engine");
-    resetArticulation.onClick = [this] { processor.resetArticulation (processor.getVoiceMode()); };
-    addChildComponent (resetArticulation);
-    artButton.setComponentID ("art");
-    artButton.setTitle ("Articulation");
-    artButton.setClickingTogglesState (true);
-    artButton.onClick = [this] { setArticulationOpen (artButton.getToggleState()); };
-    addAndMakeVisible (artButton);
 
-    resetTuning.setComponentID ("tuning_reset");
-    resetTuning.setTitle ("Reset tuning of the selected engine");
-    resetTuning.onClick = [this] { processor.resetTuning (processor.getVoiceMode()); };
-    addChildComponent (resetTuning);
-    advButton.setComponentID ("adv");
-    advButton.setTitle ("Advanced Tuning");
-    advButton.setClickingTogglesState (true);
-    advButton.onClick = [this] { setAdvancedOpen (advButton.getToggleState()); };
-    addAndMakeVisible (advButton);
-
-    orderChoice.setName ("Order");
-    orderChoice.setComponentID ("order");
-    orderChoice.addItem ("NORMAL", 1);
-    orderChoice.addItem ("HIGH", 2);
-    addAndMakeVisible (orderChoice);
-    orderAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>
-        (processor.apvts, "order", orderChoice);
-
-    for (auto* button : { &talkBoxButton, &nuVoButton, &nuWahButton })
-    {
-        button->setClickingTogglesState (true);
-        button->setRadioGroupId (1, juce::dontSendNotification);
-        addAndMakeVisible (*button);
-    }
-    talkBoxButton.setTitle ("TalkBox engine");
-    nuVoButton.setTitle ("NuVo engine");
-    nuVoButton.setDescription ("Full-rate LPC engine");
-    talkBoxButton.onClick = [this]
-    {
-        processor.setVoiceMode (LPCVoiceLabProcessor::VoiceMode::talkBox);
-        refreshVoiceModeDisplay();
-    };
-    nuVoButton.onClick = [this]
-    {
-        processor.setVoiceMode (LPCVoiceLabProcessor::VoiceMode::nuVo);
-        refreshVoiceModeDisplay();
-    };
-    nuWahButton.setTitle ("NuWah engine");
-    nuWahButton.setDescription ("Experimental instrument-driven vowel filter");
-    nuWahButton.onClick = [this]
-    {
-        processor.setVoiceMode (LPCVoiceLabProcessor::VoiceMode::nuWah);
-        refreshVoiceModeDisplay();
-    };
-    processor.voiceModeChanged.addChangeListener (this);
-    refreshVoiceModeDisplay();
-
-    for (auto* button : { &unvoicedToggle, &retroToggle, &bypassToggle })
-        addAndMakeVisible (*button);
+    orderChoice = std::make_unique<ChoiceBox> (skin);
+    orderChoice->setName ("Order");
+    orderChoice->setComponentID ("order");
+    orderChoice->caption = "ORDER";
+    orderChoice->addItem ("NORMAL", 1);
+    orderChoice->addItem ("HIGH", 2);
+    orderChoice->shortNames = { "NORMAL", "HIGH" };
+    addChildComponent (*orderChoice);
+    orderAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "order", *orderChoice);
 
     unvoicedToggle.setComponentID ("unvoiced");
     retroToggle.setComponentID ("retro");
     bypassToggle.setComponentID ("bypass");
-    unvoicedAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>
-        (processor.apvts, "unvoiced", unvoicedToggle);
-    retroAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>
-        (processor.apvts, "retro", retroToggle);
-    bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>
-        (processor.apvts, "bypass", bypassToggle);
+    for (auto* t : { &unvoicedToggle, &retroToggle })
+    {
+        t->getProperties().set ("style", "switch");
+        addChildComponent (*t);
+    }
+    bypassToggle.getProperties().set ("style", "footswitch");
+    bypassToggle.setTitle ("Bypass");
+    addAndMakeVisible (bypassToggle);
+    unvoicedAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.apvts, "unvoiced", unvoicedToggle);
+    retroAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.apvts, "retro", retroToggle);
+    bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.apvts, "bypass", bypassToggle);
 
+    // Header: engine selector.
+    for (auto* button : { &talkBoxButton, &nuVoButton, &nuWahButton })
+    {
+        button->getProperties().set ("style", "engine");
+        button->setClickingTogglesState (true);
+        button->setRadioGroupId (1, juce::dontSendNotification);
+        addAndMakeVisible (*button);
+    }
+    talkBoxButton.setComponentID ("engine_talkbox");
+    nuVoButton.setComponentID ("engine_nuvo");
+    nuWahButton.setComponentID ("engine_nuwah");
+    talkBoxButton.setTitle ("TalkBox engine");
+    nuVoButton.setTitle ("NuVo engine");
+    nuVoButton.setDescription ("Full-rate LPC engine");
+    nuWahButton.setTitle ("NuWah engine");
+    nuWahButton.setDescription ("Experimental instrument-driven vowel filter");
+    talkBoxButton.onClick = [this] { processor.setVoiceMode (Mode::talkBox); refreshVoiceModeDisplay(); };
+    nuVoButton.onClick = [this] { processor.setVoiceMode (Mode::nuVo); refreshVoiceModeDisplay(); };
+    nuWahButton.onClick = [this] { processor.setVoiceMode (Mode::nuWah); refreshVoiceModeDisplay(); };
+    processor.voiceModeChanged.addChangeListener (this);
+
+    // Header: preset screen, MORE / LESS.
     presetChoice.setName ("Preset");
-    presetChoice.setTextWhenNothingSelected ("MANUAL / CUSTOM");
+    presetChoice.setComponentID ("preset");
+    presetChoice.getProperties().set ("style", "screen");
+    presetChoice.setTextWhenNothingSelected ("-- MANUAL --");
+    presetChoice.setMouseCursor (juce::MouseCursor::PointingHandCursor);
     addAndMakeVisible (presetChoice);
     presetChoice.onChange = [this]
     {
@@ -469,43 +977,210 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
         else if (id >= 100 && id < 100 + userPresets.size())
             loadPresetFromFile (userPresets.getReference (id - 100));
     };
+    for (auto* b : { &prevPreset, &nextPreset })
+    {
+        b->getProperties().set ("style", "arrow");
+        addAndMakeVisible (*b);
+    }
+    prevPreset.setTitle ("Previous preset");
+    nextPreset.setTitle ("Next preset");
+    prevPreset.onClick = [this] { stepPreset (-1); };
+    nextPreset.onClick = [this] { stepPreset (1); };
 
-    for (auto* button : { &savePreset, &openPreset, &programButton })
-        addAndMakeVisible (*button);
+    moreButton.setComponentID ("more");
+    moreButton.getProperties().set ("style", "more");
+    moreButton.setTitle ("Show more controls");
+    moreButton.onClick = [this] { setExpanded (! expanded); };
+    addAndMakeVisible (moreButton);
 
+    programButton.setComponentID ("program");
+    programButton.getProperties().set ("style", "footswitch");
+    programButton.setTitle ("Next factory program");
+    programButton.onClick = [this] { presetChoice.setSelectedId ((presetIndex + 1) % 3 + 1); };
+    addAndMakeVisible (programButton);
+
+    // Expanded: presets strip.
+    const char* bankNames[] { "TalkBox", "NuVo", "NuWah" };
+    const char* bankIds[] { "bank_talkbox", "bank_nuvo", "bank_nuwah" };
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& b = bankTabs[(size_t) i];
+        b.setButtonText (bankNames[i]);
+        b.setComponentID (bankIds[i]);
+        b.getProperties().set ("style", "bank");
+        b.onClick = [this, i] { browseBank = i; refreshTiles(); };
+        addChildComponent (b);
+    }
+    for (int i = 0; i < 6; ++i)
+    {
+        auto& t = tiles[(size_t) i];
+        t.setComponentID ("tile_" + juce::String (i));
+        t.getProperties().set ("style", "tile");
+        t.getProperties().set ("no", juce::String::formatted ("%02d", i + 1));
+        t.onClick = [this, i] { pickTile (i); };
+        addChildComponent (t);
+    }
+    for (auto* b : { &savePreset, &openPreset })
+    {
+        b->getProperties().set ("style", "outline");
+        addChildComponent (*b);
+    }
+    savePreset.setComponentID ("preset_save");
+    openPreset.setComponentID ("preset_load");
     savePreset.onClick = [this] { savePresetDialog(); };
     openPreset.onClick = [this] { openPresetDialog(); };
-    programButton.onClick = [this]
+
+    // Expanded: advanced tabs. "adv" and "art" keep their 0.6.1 IDs.
+    toneTab.setComponentID ("tab_tone");
+    advButton.setComponentID ("adv");
+    advButton.setTitle ("Tuning");
+    artButton.setComponentID ("art");
+    artButton.setTitle ("Articulation");
+    for (auto* b : { &toneTab, &advButton, &artButton })
     {
-        const int next = (presetIndex + 1) % 3;
-        presetChoice.setSelectedId (next + 1);
+        b->getProperties().set ("style", "tab");
+        addChildComponent (*b);
+    }
+    toneTab.onClick = [this] { openTab (Tab::tone); };
+    advButton.onClick = [this] { openTab (Tab::tuning); };
+    artButton.onClick = [this] { openTab (Tab::articulation); };
+
+    resetTone.setComponentID ("tone_reset");
+    resetTuning.setComponentID ("tuning_reset");
+    resetWah.setComponentID ("wah_reset");
+    resetArticulation.setComponentID ("art_reset");
+    resetTone.setTitle ("Reset tone controls");
+    resetTuning.setTitle ("Reset tuning of the selected engine");
+    resetWah.setTitle ("Reset NuWah tuning");
+    resetArticulation.setTitle ("Reset articulation of the selected engine");
+    for (auto* b : { &resetTone, &resetTuning, &resetWah, &resetArticulation })
+    {
+        b->getProperties().set ("style", "outline");
+        addChildComponent (*b);
+    }
+    resetTone.onClick = [this] { resetParameters ({ "fricative", "lowend", "grit", "bandwidth", "order", "unvoiced", "retro" }); };
+    resetTuning.onClick = [this] { processor.resetTuning (processor.getVoiceMode()); };
+    resetWah.onClick = [this]
+    {
+        resetParameters ({ "nuwah_attack", "nuwah_release", "nuwah_smoothing", "nuwah_size",
+                           "nuwah_manual", "nuwah_reverse", "nuwah_natural" });
     };
+    resetArticulation.onClick = [this] { processor.resetArticulation (processor.getVoiceMode()); };
+
+    artNote.setComponentID ("art_note");
+    artNote.setText ("Articulation applies to TalkBox and NuVo. Switch engine to edit it.", juce::dontSendNotification);
+    artNote.setFont (skin.legend (17.f));
+    artNote.setColour (juce::Label::textColourId, greyInk);
+    addChildComponent (artNote);
 
     presetMessage.setJustificationType (juce::Justification::centredLeft);
-    presetMessage.setColour (juce::Label::textColourId, muted);
-    presetMessage.setFont (font (12.0f));
+    presetMessage.setColour (juce::Label::textColourId, greyInk);
+    presetMessage.setFont (skin.mono (11.5f));
     addAndMakeVisible (presetMessage);
 
+    // Visualiser, meters, hidden VISUAL LAB.
+    scope.setFonts (skin.legend (13.f), skin.mono (11.f));
+    scope.onFrame = [this] (double seconds) { reactiveFrame (seconds); };
+    addAndMakeVisible (scope);
+    addChildComponent (meters);
+    logo.onUnlock = [this] { setVisualLabOpen (true); };
+    addAndMakeVisible (logo);
+    visualLab.onChange = [this] (const lpcvis::VisualSettings& s) { setVisualSettings (s, true); };
+    visualLab.onClose = [this] { setVisualLabOpen (false); };
+    addChildComponent (visualLab);
+
+    lpcvis::preferences::load (visuals);
+    setVisualSettings (visuals);
+
+    lastMode = processor.getVoiceMode();
+    browseBank = (int) lastMode;
     refreshPresetList();
-    setSize (1120, 480);
-    startTimerHz (24);
+    setSize (kWidth, kSimpleHeight);
+    refreshVoiceModeDisplay();
+    lastBypass = processor.apvts.getRawParameterValue ("bypass")->load() >= 0.5f;
+    skin.setDimmed (lastBypass);
+    startTimerHz (10);
 }
 
 LPCVoiceLabEditor::~LPCVoiceLabEditor()
 {
     processor.voiceModeChanged.removeChangeListener (this);
     stopTimer();
-    for (auto& slider : controls)
-        slider.setLookAndFeel (nullptr);
-    for (auto& slider : tuningControls)
-        slider.setLookAndFeel (nullptr);
-    for (auto& slider : wahControls)
-        slider.setLookAndFeel (nullptr);
-    for (auto& slider : artControls)
-        slider.setLookAndFeel (nullptr);
+    if (visualsDirty) lpcvis::preferences::save (lpcvis::preferences::toText (visuals));
     setLookAndFeel (nullptr);
 }
 
+//==============================================================================
+void LPCVoiceLabEditor::setVisualSettings (const lpcvis::VisualSettings& s, bool save)
+{
+    visuals = s;
+    visuals.palette = juce::jlimit (0, (int) lpcvis::palettes().size() - 1, visuals.palette);
+    scope.setPalette (lpcvis::palettes()[(size_t) visuals.palette]);
+    if (visualLab.isVisible()) visualLab.setSettings (visuals);
+    lastLedOpacity = lastVuOpacity = -1.f;
+    reactiveFrame (0.0);
+    if (save) visualsDirty = true;
+    repaint();
+}
+
+// Called once per visualiser frame with measured energy: drives the five
+// reactive targets between their limits. Rendering only.
+void LPCVoiceLabEditor::reactiveFrame (double seconds)
+{
+    const auto& r = visuals.reactive;
+    const float energy = follower.advance (scope.measuredEnergy (r.source), seconds, r.attackMs, r.releaseMs);
+    const auto live = lpcvis::effectiveTuning (visuals.values, r, energy);
+    const auto& led = r.ranges[3];
+    const auto& vu = r.ranges[4];
+    const float ledOpacity = led.enabled ? (led.high > 0.f ? live.ledBloom / led.high : 0.f) : 1.f;
+    const float vuOpacity = vu.enabled ? (vu.high > 0.f ? live.vuBloom / vu.high : 0.f) : 1.f;
+    applyVisuals (live, ledOpacity, vuOpacity);
+}
+
+void LPCVoiceLabEditor::applyVisuals (const lpcvis::VisualTuning& live, float ledOpacity, float vuOpacity)
+{
+    const auto& r = visuals.reactive;
+    const auto& pal = lpcvis::palettes()[(size_t) visuals.palette];
+    // Cached glow sprites render at the range maximum and are faded, so audio
+    // motion never re-renders them (as RMX VIS-05).
+    const float ledIntensity = r.ranges[3].enabled ? r.ranges[3].high : live.ledBloom;
+    const float vuIntensity = r.ranges[4].enabled ? r.ranges[4].high : live.vuBloom;
+    scope.setTuning (live);
+    scope.setLedGlow (ledIntensity, live.ledRadius, ledOpacity);
+    meters.setGlow (vuIntensity, live.vuRadius, vuOpacity, live.vuSegment);
+    const float quantised = std::round (ledOpacity * 50.f) / 50.f;
+    const bool ledChanged = quantised != lastLedOpacity || live.ledSegment != lastLive.ledSegment
+                         || live.ledRadius != lastLive.ledRadius || ledIntensity != lastLive.ledBloom;
+    skin.setLedState (pal, live.ledSegment, ledIntensity, live.ledRadius, quantised);
+    lastLive = live;
+    lastLive.ledBloom = ledIntensity;
+    if (ledChanged)
+    {
+        lastLedOpacity = quantised;
+        repaintLeds();
+    }
+    lastVuOpacity = vuOpacity;
+}
+
+void LPCVoiceLabEditor::repaintLeds()
+{
+    for (auto* c : getChildren())
+        if (c->isVisible() && dynamic_cast<LedFader*> (c) != nullptr)
+            c->repaint();
+}
+
+void LPCVoiceLabEditor::setVisualLabOpen (bool open)
+{
+    if (open)
+    {
+        visualLab.setSettings (visuals);
+        visualLab.setBounds (180, 64, 600, 430);
+        visualLab.toFront (false);
+    }
+    visualLab.setVisible (open);
+}
+
+//==============================================================================
 juce::File LPCVoiceLabEditor::presetFolder() const
 {
     return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
@@ -516,21 +1191,100 @@ void LPCVoiceLabEditor::refreshPresetList()
 {
     const auto folder = presetFolder();
     userPresets.clear();
+    userModes.clear();
     if (folder.isDirectory())
         folder.findChildFiles (userPresets, juce::File::findFiles, false, "*.lpcpreset");
+    userPresets.sort();
+    for (const auto& file : userPresets)
+    {
+        Mode mode = Mode::talkBox;
+        if (file.getSize() < 1 << 20)
+            if (auto xml = juce::XmlDocument::parse (file))
+            {
+                const auto m = xml->getStringAttribute ("voiceMode");
+                mode = m == "NuVo" ? Mode::nuVo : m == "NuWah" ? Mode::nuWah : Mode::talkBox;
+            }
+        userModes.add (mode);
+    }
 
     presetChoice.clear (juce::dontSendNotification);
-    presetChoice.addSectionHeading ("FACTORY / BASELINE");
-    presetChoice.addItem ("CLASSIC / WORKING REFERENCE", 1);
-    presetChoice.addItem ("RETRO / EXPERIMENT", 2);
-    presetChoice.addItem ("ARTICULATE / EXPERIMENT", 3);
+    presetChoice.addSectionHeading (juce::CharPointer_UTF8 ("FACTORY \xc2\xb7 TALKBOX"));
+    presetChoice.addItem ("01 CLASSIC", 1);
+    presetChoice.addItem ("02 RETRO", 2);
+    presetChoice.addItem ("03 ARTICULATE", 3);
     if (! userPresets.isEmpty())
     {
         presetChoice.addSeparator();
         presetChoice.addSectionHeading ("USER PATCHES");
         for (int i = 0; i < userPresets.size(); ++i)
-            presetChoice.addItem (userPresets.getReference (i).getFileNameWithoutExtension(), i + 100);
+            presetChoice.addItem (userPresets.getReference (i).getFileNameWithoutExtension().toUpperCase(), i + 100);
     }
+    if (presetIndex >= 0)
+        presetChoice.setSelectedId (presetIndex + 1, juce::dontSendNotification);
+    refreshTiles();
+}
+
+void LPCVoiceLabEditor::refreshTiles()
+{
+    const char* factory[] { "CLASSIC", "RETRO", "ARTICULATE" };
+    juce::Array<int> mine;
+    for (int i = 0; i < userPresets.size(); ++i)
+        if ((int) userModes[i] == browseBank) mine.add (i);
+    int user = 0;
+    for (int i = 0; i < 6; ++i)
+    {
+        auto& t = tileContent[(size_t) i];
+        t = {};
+        if (browseBank == 0 && i < 3)
+        {
+            t.name = factory[i];
+            t.kind = "FACTORY";
+            t.factory = i;
+        }
+        else
+        {
+            t.kind = "USER";
+            if (user < mine.size())
+            {
+                t.file = userPresets.getReference (mine[user++]);
+                t.name = t.file.getFileNameWithoutExtension().toUpperCase().substring (0, 13);
+            }
+            else
+                t.name = "EMPTY";
+        }
+        auto& b = tiles[(size_t) i];
+        b.setButtonText (t.name);
+        b.getProperties().set ("kind", t.kind);
+        b.getProperties().set ("empty", t.factory < 0 && t.file == juce::File());
+        b.setTitle (t.kind + " preset " + t.name);
+        const bool on = (t.factory >= 0 && t.factory == presetIndex)
+                     || (t.file != juce::File() && t.file == currentPresetFile);
+        b.setToggleState (on, juce::dontSendNotification);
+        b.repaint();
+    }
+    for (int i = 0; i < 3; ++i)
+        bankTabs[(size_t) i].setToggleState (i == browseBank, juce::dontSendNotification);
+}
+
+void LPCVoiceLabEditor::pickTile (int i)
+{
+    const auto& t = tileContent[(size_t) i];
+    if (t.factory >= 0)
+        presetChoice.setSelectedId (t.factory + 1);
+    else if (t.file != juce::File())
+        loadPresetFromFile (t.file);
+    else
+        presetMessage.setText (juce::CharPointer_UTF8 ("EMPTY SLOT \xc2\xb7 SAVE stores the current sound as a user preset"),
+                               juce::dontSendNotification);
+}
+
+void LPCVoiceLabEditor::stepPreset (int delta)
+{
+    juce::Array<int> ids { 1, 2, 3 };
+    for (int i = 0; i < userPresets.size(); ++i) ids.add (100 + i);
+    const int current = ids.indexOf (presetChoice.getSelectedId());
+    const int next = current < 0 ? (delta > 0 ? 0 : ids.size() - 1) : (current + delta + ids.size()) % ids.size();
+    presetChoice.setSelectedId (ids[next]);
 }
 
 void LPCVoiceLabEditor::showPresetFile (const juce::File& file)
@@ -539,13 +1293,12 @@ void LPCVoiceLabEditor::showPresetFile (const juce::File& file)
     if (index >= 0)
         presetChoice.setSelectedId (index + 100, juce::dontSendNotification);
     else
-        presetChoice.setText (file.getFileNameWithoutExtension(), juce::dontSendNotification);
+        presetChoice.setText (file.getFileNameWithoutExtension().toUpperCase(), juce::dontSendNotification);
 }
 
 void LPCVoiceLabEditor::showPresetError (const juce::String& message) const
 {
-    juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon,
-                                             "LPC Voice Lab presets", message);
+    juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "LPC Voice Lab presets", message);
 }
 
 void LPCVoiceLabEditor::savePresetDialog()
@@ -556,7 +1309,6 @@ void LPCVoiceLabEditor::savePresetDialog()
         showPresetError ("Cannot create preset directory: " + result.getErrorMessage());
         return;
     }
-
     presetChooser = std::make_unique<juce::FileChooser> (
         "Save LPC Voice Lab patch", folder.getChildFile ("My Patch.lpcpreset"), "*.lpcpreset");
     juce::Component::SafePointer<LPCVoiceLabEditor> self (this);
@@ -572,11 +1324,9 @@ void LPCVoiceLabEditor::savePresetDialog()
 
 void LPCVoiceLabEditor::openPresetDialog()
 {
-    presetChooser = std::make_unique<juce::FileChooser> (
-        "Open LPC Voice Lab patch", presetFolder(), "*.lpcpreset");
+    presetChooser = std::make_unique<juce::FileChooser> ("Open LPC Voice Lab patch", presetFolder(), "*.lpcpreset");
     juce::Component::SafePointer<LPCVoiceLabEditor> self (this);
-    presetChooser->launchAsync (juce::FileBrowserComponent::openMode
-                               | juce::FileBrowserComponent::canSelectFiles,
+    presetChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [self] (const juce::FileChooser& chooser)
         {
             if (self != nullptr && chooser.getResult() != juce::File())
@@ -607,9 +1357,11 @@ void LPCVoiceLabEditor::savePresetToFile (juce::File target)
         showPresetError ("Could not save preset: " + target.getFullPathName());
         return;
     }
+    presetIndex = -1;
+    currentPresetFile = target;
     refreshPresetList();
     showPresetFile (target);
-    presetMessage.setText ("SAVED  /  " + target.getFileName(), juce::dontSendNotification);
+    presetMessage.setText (juce::String (juce::CharPointer_UTF8 ("SAVED \xc2\xb7 ")) + target.getFileName(), juce::dontSendNotification);
 }
 
 void LPCVoiceLabEditor::loadPresetFromFile (const juce::File& file)
@@ -632,81 +1384,125 @@ void LPCVoiceLabEditor::loadPresetFromFile (const juce::File& file)
         showPresetError ("The preset contains invalid parameter data.");
         return;
     }
-    // This updates all saved parameters, including the wet/dry/gains and
-    // every modern processing feature. The DAW's normal state mechanism
-    // remains separate and unchanged.
+    // Updates every saved parameter and the engine; the DAW's own state
+    // mechanism stays separate and unchanged.
     presetIndex = -1;
+    currentPresetFile = file;
     showPresetFile (file);
-    presetMessage.setText ("LOADED  /  " + file.getFileName(), juce::dontSendNotification);
+    presetMessage.setText (juce::String (juce::CharPointer_UTF8 ("LOADED \xc2\xb7 ")) + file.getFileName(), juce::dontSendNotification);
     refreshVoiceModeDisplay();
+    refreshTiles();
     repaint();
 }
 
 void LPCVoiceLabEditor::applyFactoryPreset (int index)
 {
     presetIndex = index;
+    currentPresetFile = juce::File();
     processor.applyFactoryPreset (index);
-
-    presetMessage.setText ("PRESET CHANGED / GAIN TRIMS PRESERVED",
-                            juce::dontSendNotification);
+    presetMessage.setText (juce::CharPointer_UTF8 ("FACTORY PRESET \xc2\xb7 GAIN TRIMS PRESERVED"), juce::dontSendNotification);
     refreshVoiceModeDisplay();
+    refreshTiles();
     repaint();
 }
 
+void LPCVoiceLabEditor::resetParameters (const juce::StringArray& ids)
+{
+    for (const auto& id : ids)
+        if (auto* parameter = processor.apvts.getParameter (id))
+        {
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost (parameter->getDefaultValue());
+            parameter->endChangeGesture();
+        }
+}
+
+//==============================================================================
+void LPCVoiceLabEditor::setExpanded (bool open)
+{
+    if (expanded == open) return;
+    expanded = open;
+    moreButton.setButtonText (expanded ? "LESS" : "MORE");
+    moreButton.setToggleState (expanded, juce::dontSendNotification);
+    moreButton.setTitle (expanded ? "Show fewer controls" : "Show more controls");
+    setSize (kWidth, expanded ? kExpandedHeight : kSimpleHeight);
+    refreshVoiceModeDisplay();
+}
+
+void LPCVoiceLabEditor::openTab (Tab next)
+{
+    tab = next;
+    if (! expanded)
+    {
+        expanded = true;
+        moreButton.setButtonText ("LESS");
+        moreButton.setToggleState (true, juce::dontSendNotification);
+        setSize (kWidth, kExpandedHeight);
+    }
+    refreshVoiceModeDisplay();
+}
 
 void LPCVoiceLabEditor::refreshVoiceModeDisplay()
 {
     const auto mode = processor.getVoiceMode();
-    const bool isNuVo = mode == LPCVoiceLabProcessor::VoiceMode::nuVo;
-    const bool isWah = mode == LPCVoiceLabProcessor::VoiceMode::nuWah;
+    const bool isNuVo = mode == Mode::nuVo;
+    const bool isWah = mode == Mode::nuWah;
     talkBoxButton.setToggleState (! isNuVo && ! isWah, juce::dontSendNotification);
     nuVoButton.setToggleState (isNuVo, juce::dontSendNotification);
     nuWahButton.setToggleState (isWah, juce::dontSendNotification);
-    for (auto& slider : controls) slider.setVisible (! isWah);
-    for (auto& slider : wahControls) slider.setVisible (isWah);
-    for (auto* c : std::initializer_list<juce::Component*> { &orderChoice, &unvoicedToggle, &retroToggle, &advButton, &artButton })
-        c->setVisible (! isWah);
+    if (mode != lastMode)
+    {
+        lastMode = mode;
+        browseBank = (int) mode;
+        refreshTiles();
+    }
+    scope.setEngineName (isWah ? "NUWAH" : isNuVo ? "NUVO" : "TALKBOX");
+
+    const bool tone = expanded && tab == Tab::tone;
+    const bool tuning = expanded && tab == Tab::tuning;
+    const bool art = expanded && tab == Tab::articulation;
+
+    for (size_t i = 0; i < controls.size(); ++i)
+        controls[i].setVisible (i < (size_t) kMainFaders ? ! isWah : tone);
+    for (size_t i = 0; i < wahControls.size(); ++i)
+    {
+        const bool main = std::find (wahMain.begin(), wahMain.end(), (int) i) != wahMain.end();
+        wahControls[i].setVisible (isWah && (main || tuning));
+    }
+    for (auto* c : std::initializer_list<juce::Component*> { orderChoice.get(), &unvoicedToggle, &retroToggle })
+        c->setVisible (tone);
     for (auto* c : std::initializer_list<juce::Component*> { &manualToggle, &reverseToggle, &naturalToggle })
-        c->setVisible (isWah);
-    if (isWah && advancedOpen)
-    {
-        setAdvancedOpen (false);   // NuWah has no LPC tuning; calls back here
-        return;
-    }
-    if (isWah && articulationOpen)
-    {
-        setArticulationOpen (false);   // NuWah is unchanged in 0.6.1
-        return;
-    }
-    for (size_t i = 0; i < artControls.size(); ++i)
-        artControls[i].setVisible (articulationOpen && (i >= 12) == isNuVo);
-    artSource[0].setVisible (articulationOpen && ! isNuVo);
-    artSource[1].setVisible (articulationOpen && isNuVo);
-    resetArticulation.setVisible (articulationOpen);
+        c->setVisible (tuning && isWah);
     for (size_t i = 0; i < tuningControls.size(); ++i)
-        tuningControls[i].setVisible (advancedOpen && tuningSlots[i].nuVo == isNuVo);
-    resetTuning.setVisible (advancedOpen);
+        tuningControls[i].setVisible (tuning && ! isWah && tuningSlots[i].nuVo == isNuVo);
+    for (size_t i = 0; i < artControls.size(); ++i)
+        artControls[i].setVisible (art && ! isWah && (i >= 12) == isNuVo);
+    artSource[0]->setVisible (art && ! isWah && ! isNuVo);
+    artSource[1]->setVisible (art && isNuVo);
+    artNote.setVisible (art && isWah);
+
+    for (auto* c : std::initializer_list<juce::Component*> { &toneTab, &advButton, &artButton, &meters, &savePreset, &openPreset })
+        c->setVisible (expanded);
+    for (auto& b : bankTabs) b.setVisible (expanded);
+    for (auto& t : tiles) t.setVisible (expanded);
+    toneTab.setToggleState (tone, juce::dontSendNotification);
+    advButton.setToggleState (tuning, juce::dontSendNotification);
+    artButton.setToggleState (art, juce::dontSendNotification);
+    resetTone.setVisible (tone);
+    resetTuning.setVisible (tuning && ! isWah);
+    resetWah.setVisible (tuning && isWah);
+    resetArticulation.setVisible (art && ! isWah);
+
+    // Main faders: 16 segments in simple mode, 12 when expanded.
+    const int segs = expanded ? 12 : 16;
+    // The slider caches its layout in its own resized(), so it must re-run when the
+    // segment count changes even if its bounds were already set for the new size.
+    for (size_t i = 0; i < (size_t) kMainFaders; ++i) controls[i].getProperties().set ("segs", segs);
+    for (const int i : wahMain) wahControls[(size_t) i].getProperties().set ("segs", segs);
+    resized();
+    for (size_t i = 0; i < (size_t) kMainFaders; ++i) controls[i].resized();
+    for (const int i : wahMain) wahControls[(size_t) i].resized();
     repaint();
-}
-
-void LPCVoiceLabEditor::setAdvancedOpen (bool open)
-{
-    advancedOpen = open;
-    if (open) articulationOpen = false;
-    advButton.setToggleState (open, juce::dontSendNotification);
-    artButton.setToggleState (articulationOpen, juce::dontSendNotification);
-    setSize (getWidth(), advancedOpen || articulationOpen ? 745 : 480);
-    refreshVoiceModeDisplay();
-}
-
-void LPCVoiceLabEditor::setArticulationOpen (bool open)
-{
-    articulationOpen = open;
-    if (open) advancedOpen = false;
-    artButton.setToggleState (open, juce::dontSendNotification);
-    advButton.setToggleState (advancedOpen, juce::dontSendNotification);
-    setSize (getWidth(), advancedOpen || articulationOpen ? 745 : 480);
-    refreshVoiceModeDisplay();
 }
 
 void LPCVoiceLabEditor::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -716,151 +1512,207 @@ void LPCVoiceLabEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 
 void LPCVoiceLabEditor::timerCallback()
 {
-    repaint (meterArea);
+    const bool bypassed = processor.apvts.getRawParameterValue ("bypass")->load() >= 0.5f;
+    if (bypassed != lastBypass)
+    {
+        lastBypass = bypassed;
+        skin.setDimmed (bypassed);
+        repaintLeds();
+        presetChoice.repaint();
+    }
+    if (visualsDirty)
+    {
+        visualsDirty = false;
+        lpcvis::preferences::save (lpcvis::preferences::toText (visuals));
+    }
+}
+
+//==============================================================================
+void LPCVoiceLabEditor::rebuildBackground (float scale)
+{
+    const int w = getWidth(), h = getHeight();
+    background = juce::Image (juce::Image::RGB, juce::roundToInt ((float) w * scale), juce::roundToInt ((float) h * scale), false);
+    backgroundScale = scale;
+    juce::Graphics g (background);
+    g.addTransform (juce::AffineTransform::scale (scale));
+    const juce::Rectangle<float> all (0.f, 0.f, (float) w, (float) h);
+
+    // Brushed aluminium photograph, cropped to fill.
+    if (aluminium.isValid())
+    {
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.drawImage (aluminium, all, juce::RectanglePlacement::fillDestination);
+    }
+    else
+    {
+        g.setColour (juce::Colour (0xffc4c7cb));
+        g.fillAll();
+    }
+    // Machined edge.
+    g.setColour (juce::Colours::white.withAlpha (0.35f));
+    g.drawRect (all, 1.f);
+    g.setColour (juce::Colours::black.withAlpha (0.18f));
+    g.drawRect (all.reduced (1.f), 1.f);
+
+    // Wordmark: LPC (cream, shadowed for legibility) + VOICE LAB (purple).
+    {
+        const auto lpc = skin.legend (30.f).withExtraKerningFactor (0.08f);
+        g.setFont (lpc);
+        g.setColour (juce::Colours::black.withAlpha (0.30f));
+        g.drawText ("LPC", juce::Rectangle<float> (32.f, 22.5f, 70.f, 40.f), juce::Justification::centredLeft);
+        g.setColour (cream);
+        g.drawText ("LPC", juce::Rectangle<float> (32.f, 21.f, 70.f, 40.f), juce::Justification::centredLeft);
+        g.setColour (purple);
+        g.setFont (skin.legend (15.f).withExtraKerningFactor (0.32f));
+        g.drawText ("VOICE LAB", juce::Rectangle<float> (88.f, 28.f, 110.f, 30.f), juce::Justification::centredLeft);
+    }
+    // Engine selector pill.
+    {
+        const juce::Rectangle<float> pill (212.f, 20.f, 306.f, 44.f);
+        g.setColour (navy);
+        g.fillRoundedRectangle (pill, 5.f);
+        g.setColour (steel);
+        g.drawRoundedRectangle (pill.reduced (0.5f), 5.f, 1.f);
+    }
+    // Preset screen: dark green glass, purple 2 px bezel.
+    {
+        const juce::Rectangle<float> glass (582.f, 22.f, 238.f, 40.f);
+        g.setColour (screen);
+        g.fillRoundedRectangle (glass, 4.f);
+        g.setColour (juce::Colours::white.withAlpha (0.04f));
+        g.fillRoundedRectangle (glass.reduced (3.f).withHeight (12.f), 2.f);
+        g.setColour (purple);
+        g.drawRoundedRectangle (glass.reduced (1.f), 4.f, 2.f);
+    }
+
+    if (expanded)
+    {
+        const auto panel = [&g] (juce::Rectangle<float> r)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.28f));
+            g.fillRoundedRectangle (r, 6.f);
+            g.setColour (steel);
+            g.drawRoundedRectangle (r.reduced (0.5f), 6.f, 1.f);
+        };
+        panel ({ 32.f, 560.f, 896.f, 80.f });
+        panel ({ 32.f, 652.f, 896.f, 252.f });
+        g.setColour (juce::Colour (0xff9a9ea6));
+        g.drawHorizontalLine (690, 33.f, 927.f);
+        g.setColour (purple);
+        g.setFont (skin.legend (14.5f).withExtraKerningFactor (0.18f));
+        g.drawText ("PRESETS", juce::Rectangle<float> (46.f, 566.f, 92.f, 18.f), juce::Justification::centredLeft);
+    }
+
+    g.setColour (greyInk);
+    g.setFont (skin.mono (10.5f));
+    g.drawText ("ALPHA 0.7.0", juce::Rectangle<float> (728.f, (float) h - 22.f, 200.f, 16.f), juce::Justification::centredRight);
 }
 
 void LPCVoiceLabEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (graphite);
-    const int kFooterTop = footerTop();
-    for (int y = 61; y < kFooterTop - 2; ++y)
+    const float scale = juce::jlimit (1.f, 4.f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    if (! background.isValid() || background.getHeight() != juce::roundToInt ((float) getHeight() * scale)
+        || std::abs (scale - backgroundScale) > 0.01f)
+        rebuildBackground (scale);
+    g.drawImageTransformed (background, juce::AffineTransform::scale (1.f / backgroundScale));
+
+    if (expanded)
     {
-        g.setColour (y % 3 == 0 ? juce::Colours::white.withAlpha (0.010f)
-                                : juce::Colours::black.withAlpha (0.04f));
-        g.drawHorizontalLine (y, 0.0f, (float) getWidth());
+        const auto mode = processor.getVoiceMode();
+        const juce::String name = mode == Mode::nuWah ? "NUWAH" : mode == Mode::nuVo ? "NUVO" : "TALKBOX";
+        g.setColour (greyInk);
+        g.setFont (skin.mono (11.5f));
+        g.drawText (tab == Tab::tone ? juce::String (juce::CharPointer_UTF8 ("SHARED \xc2\xb7 ALL ENGINES")) : "EDITING " + name,
+                    juce::Rectangle<int> (560, 660, 260, 24), juce::Justification::centredRight);
     }
+}
 
-    g.setColour (rim);
-    g.drawHorizontalLine (57, 0.0f, (float) getWidth());
-    g.setColour (red);
-    g.fillRoundedRectangle (24.0f, 25.0f, 8.0f, 8.0f, 1.5f);
-    label (g, "LPC VOCODER", { 43, 10, 216, 37 }, 27.0f, paper,
-           juce::Justification::centredLeft, juce::Font::bold);
-    label (g, "PRESET", { 452, 13, 55, 31 }, 12.0f, muted);
-
-    const juce::Rectangle<float> display (22.0f, 72.0f, 1076.0f, 133.0f);
-    g.setColour (ink);
-    g.fillRoundedRectangle (display, 4.0f);
-    g.setColour (rim);
-    g.drawRoundedRectangle (display.reduced (0.5f), 4.0f, 1.0f);
-    g.setColour (darkRed);
-    g.drawHorizontalLine (152, 36.0f, 1084.0f);
-    label (g, "ENGINE", { 38, 83, 230, 19 }, 12.0f, muted);
-    const auto mode = processor.getVoiceMode();
-    const bool isWah = mode == LPCVoiceLabProcessor::VoiceMode::nuWah;
-    label (g, isWah ? "INSTRUMENT VOWELS  /  EXPERIMENTAL"
-                    : mode == LPCVoiceLabProcessor::VoiceMode::nuVo ? "FULL-RATE LPC" : "HALF-RATE LPC",
-           { 546, 105, 186, 34 }, 11.0f, muted);
-    meter (g, "VOICE", 85, processor.meterVoice.load (std::memory_order_relaxed));
-    meter (g, "CARRIER", 103, processor.meterCarrier.load (std::memory_order_relaxed));
-    meter (g, "OUTPUT", 121, processor.meterOutput.load (std::memory_order_relaxed));
-    label (g, "-60", { 802, 132, 34, 14 }, 10.0f, muted);
-    label (g, "-30", { 929, 132, 34, 14 }, 10.0f, muted,
-           juce::Justification::centred);
-    label (g, "0 dBFS", { 1038, 132, 42, 14 }, 10.0f, muted,
-           juce::Justification::centredRight);
-
-    g.setColour (rim);
-    g.drawVerticalLine (899, 222.0f, 432.0f);
-    for (size_t i = 0; i < faders.size(); ++i)
-    {
-        const int x = 27 + (int) i * 86;
-        label (g, isWah ? wahCaptions[i] : faders[i].caption, { x, 410, 84, 20 }, 13.0f, paper,
-               juce::Justification::centred, juce::Font::bold);
-        label (g, isWah ? LPCVoiceLabProcessor::nuWahFloat[i].unit : faders[i].unit, { x, 430, 84, 15 }, 11.0f, muted,
-               juce::Justification::centred);
-        if (i == 2 || i == 4)
-        {
-            g.setColour (rim);
-            g.drawVerticalLine (x + 85, 232.0f, 440.0f);
-        }
-    }
-    label (g, isWah ? "NUWAH" : "ORDER", { 924, 226, 158, 23 }, 12.0f, muted);
-
-    if (advancedOpen)
-    {
-        const bool isNuVo = processor.getVoiceMode() == LPCVoiceLabProcessor::VoiceMode::nuVo;
-        g.setColour (rim);
-        g.drawHorizontalLine (kTuningTop, 0.0f, (float) getWidth());
-        label (g, isNuVo ? "ADVANCED TUNING  /  NUVO" : "ADVANCED TUNING  /  TALKBOX",
-               { 38, kTuningTop + 8, 400, 20 }, 12.0f, muted);
-        for (size_t i = 0; i < tuningControls.size(); ++i)
-        {
-            if (tuningSlots[i].nuVo != isNuVo) continue;
-            const int x = 27 + tuningSlots[i].slot * 86;
-            label (g, tuningSlots[i].caption, { x, 678, 84, 20 }, 13.0f, paper,
-                   juce::Justification::centred, juce::Font::bold);
-            label (g, unitFor (tuningSlots[i].id), { x, 697, 84, 15 }, 11.0f, muted,
-                   juce::Justification::centred);
-        }
-    }
-
-    if (articulationOpen)
-    {
-        const bool isNuVo = processor.getVoiceMode() == LPCVoiceLabProcessor::VoiceMode::nuVo;
-        g.setColour (rim);
-        g.drawHorizontalLine (kTuningTop, 0.0f, (float) getWidth());
-        label (g, isNuVo ? "ARTICULATION  /  NUVO" : "ARTICULATION  /  TALKBOX",
-               { 38, kTuningTop + 8, 400, 20 }, 12.0f, muted);
-        label (g, "PLOSIVES", { 27 + 3 * kArtPitch, 461, 4 * kArtPitch, 18 }, 11.0f, muted, juce::Justification::centred);
-        label (g, "FRICATIVES  /  NOISE", { 27 + 7 * kArtPitch, 461, 5 * kArtPitch, 18 }, 11.0f, muted, juce::Justification::centred);
-        for (size_t i = 0; i < artCaptions.size(); ++i)
-        {
-            const int x = 27 + (int) i * kArtPitch;
-            label (g, artCaptions[i], { x - 4, 678, kArtPitch + 2, 20 }, 11.0f, paper,
-                   juce::Justification::centred, juce::Font::bold);
-            label (g, LPCVoiceLabProcessor::articulation[i].unit, { x, 697, kArtPitch - 2, 15 }, 11.0f, muted,
-                   juce::Justification::centred);
-            if (i == 2 || i == 6)
-            {
-                g.setColour (rim);
-                g.drawVerticalLine (x + kArtPitch - 1, 484.0f, 712.0f);
-            }
-        }
-        label (g, "FRICATIVE SOURCE", { 924, 528, 158, 20 }, 11.0f, muted);
-        label (g, "Fricative controls act on the UNVOICED passthrough.", { 924, 600, 160, 60 }, 10.0f, muted,
-               juce::Justification::topLeft);
-    }
-
-    g.setColour (ink);
-    g.fillRect (0, kFooterTop, getWidth(), getHeight() - kFooterTop);
-    g.setColour (rim);
-    g.drawHorizontalLine (kFooterTop, 0.0f, (float) getWidth());
-    label (g, "ALPHA 0.6.1", { 929, kFooterTop + 1, 158, 27 }, 12.0f, muted,
-           juce::Justification::centredRight);
+void LPCVoiceLabEditor::layoutAdvanced (const std::vector<juce::Component*>& items)
+{
+    constexpr int pitch = 66, w = 62, top = 704, h = 152;
+    const int total = (int) items.size() * pitch - 4;
+    const int x0 = juce::jmax (44, 480 - total / 2);
+    for (size_t i = 0; i < items.size(); ++i)
+        items[i]->setBounds (x0 + (int) i * pitch, top, w, h);
 }
 
 void LPCVoiceLabEditor::resized()
 {
-    presetChoice.setBounds (508, 13, 314, 32);
-    savePreset.setBounds (831, 13, 76, 32);
-    openPreset.setBounds (915, 13, 60, 32);
-    programButton.setBounds (983, 13, 114, 32);
-    presetMessage.setBounds (27, footerTop() + 1, 850, 27);
-    for (size_t i = 0; i < tuningControls.size(); ++i)
-        tuningControls[i].setBounds (27 + tuningSlots[i].slot * 86, 484, 84, 190);
-    resetTuning.setBounds (923, 484, 158, 33);
-    for (size_t i = 0; i < artControls.size(); ++i)
-        artControls[i].setBounds (27 + (int) (i % 12) * kArtPitch, 484, kArtPitch - 2, 190);
-    resetArticulation.setBounds (923, 484, 158, 33);
-    for (auto& box : artSource) box.setBounds (923, 550, 158, 33);
-    artButton.setBounds (480, 105, 56, 34);
-    nuWahButton.setBounds (294, 105, 116, 34);
-    advButton.setBounds (418, 105, 56, 34);
-    for (size_t i = 0; i < wahControls.size(); ++i)
-        wahControls[i].setBounds (27 + (int) i * 86, 162, 84, 239);
-    naturalToggle.setBounds (923, 249, 158, 33);
-    manualToggle.setBounds (923, 298, 158, 33);
-    reverseToggle.setBounds (923, 339, 158, 33);
+    background = {};
+    logo.setBounds (28, 18, 172, 46);
+    talkBoxButton.setBounds (216, 24, 108, 36);
+    nuVoButton.setBounds (326, 24, 88, 36);
+    nuWahButton.setBounds (416, 24, 98, 36);
+    prevPreset.setBounds (586, 26, 28, 32);
+    nextPreset.setBounds (788, 26, 28, 32);
+    presetChoice.setBounds (614, 24, 174, 36);
+    moreButton.setBounds (836, 22, 92, 40);
 
-    talkBoxButton.setBounds (38, 105, 124, 34);
-    nuVoButton.setBounds (170, 105, 116, 34);
+    const int plot = expanded ? 200 : 170;
+    scope.setPlotHeight (plot);
+    scope.setBounds (32, 76, 896, lpcvis::VoiceScope::totalHeightFor (plot));
+    const int faderTop = scope.getBottom() + 12;
+    const int mainH = 18 + 4 + (expanded ? 12 : 16) * 7 - 2 + 8 + 4 + 16;
+    std::vector<juce::Component*> main;
+    for (size_t i = 0; i < (size_t) kMainFaders; ++i) main.push_back (&controls[i]);
+    std::vector<juce::Component*> wahRow;
+    for (const int i : wahMain) wahRow.push_back (&wahControls[(size_t) i]);
+    for (size_t i = 0; i < 6; ++i)
+    {
+        main[i]->setBounds (32 + (int) i * 102, faderTop, 92, mainH);
+        wahRow[i]->setBounds (32 + (int) i * 102, faderTop, 92, mainH);
+    }
 
-    for (size_t i = 0; i < controls.size(); ++i)
-        controls[i].setBounds (27 + (int) i * 86, 162, 84, 239);
+    if (expanded)
+    {
+        programButton.setBounds (656, faderTop + 22, 54, 104);
+        bypassToggle.setBounds (712, faderTop + 22, 54, 104);
+        meters.setBounds (776, faderTop + 26, 152, 66);
+    }
+    else
+    {
+        programButton.setBounds (742, faderTop + 44, 88, 120);
+        bypassToggle.setBounds (840, faderTop + 44, 88, 120);
+        meters.setBounds ({});
+    }
+    presetMessage.setBounds (32, getHeight() - 24, 680, 18);
 
-    orderChoice.setBounds (923, 249, 158, 33);
-    unvoicedToggle.setBounds (923, 298, 158, 33);
-    retroToggle.setBounds (923, 339, 158, 33);
-    bypassToggle.setBounds (923, 380, 158, 33);
+    // Presets strip.
+    for (int i = 0; i < 3; ++i) bankTabs[(size_t) i].setBounds (44, 586 + i * 17, 92, 16);
+    for (int i = 0; i < 6; ++i) tiles[(size_t) i].setBounds (144 + i * 118, 572, 112, 56);
+    savePreset.setBounds (856, 572, 62, 25);
+    openPreset.setBounds (856, 603, 62, 25);
+
+    // Advanced panel.
+    toneTab.setBounds (42, 652, 74, 38);
+    advButton.setBounds (118, 652, 90, 38);
+    artButton.setBounds (210, 652, 136, 38);
+    for (auto* b : { &resetTone, &resetTuning, &resetWah, &resetArticulation })
+        b->setBounds (842, 658, 74, 26);
+    artNote.setBounds (52, 712, 760, 40);
+
+    const auto mode = processor.getVoiceMode();
+    if (tab == Tab::tone)
+        layoutAdvanced ({ orderChoice.get(), &unvoicedToggle, &retroToggle,
+                          &controls[6], &controls[7], &controls[8], &controls[9] });
+    else if (tab == Tab::tuning && mode == Mode::nuWah)
+        layoutAdvanced ({ &wahControls[1], &wahControls[2], &wahControls[5], &wahControls[7],
+                          &manualToggle, &reverseToggle, &naturalToggle });
+    else if (tab == Tab::tuning)
+    {
+        const bool isNuVo = mode == Mode::nuVo;
+        std::vector<juce::Component*> items (isNuVo ? 9 : 8, nullptr);
+        for (size_t i = 0; i < tuningControls.size(); ++i)
+            if (tuningSlots[i].nuVo == isNuVo) items[(size_t) tuningSlots[i].slot] = &tuningControls[i];
+        layoutAdvanced (items);
+    }
+    else if (mode != Mode::nuWah)
+    {
+        const size_t base = mode == Mode::nuVo ? 12 : 0;
+        std::vector<juce::Component*> items;
+        for (size_t i = 0; i < 12; ++i) items.push_back (&artControls[base + i]);
+        items.push_back (artSource[mode == Mode::nuVo ? 1 : 0].get());
+        layoutAdvanced (items);
+    }
+    if (visualLab.isVisible()) visualLab.setBounds (180, 64, 600, 430);
 }
