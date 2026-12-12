@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  LPC_SOURCE_COMMIT: 31b9bd6f5bfbe45e668ccae8cdb7b19e07407c00
-  LPC_CANDIDATE: 0.7.1
+  LPC_SOURCE_COMMIT: 41d5472049be417f0f73f17ccc387ce228667353
+  LPC_CANDIDATE: 0.7.2
 
 jobs:
   build:
