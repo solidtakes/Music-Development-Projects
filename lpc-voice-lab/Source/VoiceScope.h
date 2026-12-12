@@ -103,6 +103,97 @@ public:
 };
 
 //==============================================================================
+// Antialiased polyline canvas for the waterfall (Xiaolin Wu lines blended
+// straight into an ARGB image at the physical pixel scale). Thin history rows
+// cost a fraction of Graphics::strokePath, which builds an edge table for
+// every row; the look is the same 1-2 px lines.
+class LineCanvas
+{
+public:
+    // Covers `area` (logical) at `scale` physical pixels per logical pixel.
+    void begin (juce::Rectangle<float> area, float scale)
+    {
+        origin = area.getPosition();
+        pixelScale = scale;
+        const int w = juce::jmax (1, (int) std::ceil (area.getWidth() * scale));
+        const int h = juce::jmax (1, (int) std::ceil (area.getHeight() * scale));
+        if (image.getWidth() != w || image.getHeight() != h)
+            image = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+        else
+            image.clear (image.getBounds());
+        data = std::make_unique<juce::Image::BitmapData> (image, juce::Image::BitmapData::readWrite);
+    }
+
+    // Logical coordinates; width in logical pixels.
+    void polyline (const juce::Point<float>* points, int count, juce::Colour colour, float width)
+    {
+        const float pw = width * pixelScale;
+        // Up to 2.5 physical px is one strand (crisp hairline on Retina).
+        const int strands = pw < 2.5f ? 1 : juce::roundToInt (pw);
+        const float alpha = colour.getFloatAlpha() * juce::jmin (1.f, pw / (float) strands);
+        if (alpha <= 0.002f) return;
+        const auto c = colour.withAlpha (1.f).getPixelARGB();
+        for (int i = 1; i < count; ++i)
+        {
+            const auto a = toPixel (points[i - 1]), b = toPixel (points[i]);
+            for (int s = 0; s < strands; ++s)
+            {
+                const float offset = (float) s - (float) (strands - 1) * 0.5f;
+                if (std::abs (b.x - a.x) >= std::abs (b.y - a.y))
+                    line (a.x, a.y + offset, b.x, b.y + offset, c, alpha);
+                else
+                    line (a.x + offset, a.y, b.x + offset, b.y, c, alpha);
+            }
+        }
+    }
+
+    void end (juce::Graphics& g)
+    {
+        data.reset();
+        g.drawImageTransformed (image, juce::AffineTransform::scale (1.f / pixelScale).translated (origin));
+    }
+
+private:
+    juce::Point<float> toPixel (juce::Point<float> p) const noexcept { return (p - origin) * pixelScale; }
+
+    void plot (int x, int y, juce::PixelARGB c, float coverage) noexcept
+    {
+        if (x < 0 || y < 0 || x >= data->width || y >= data->height || coverage <= 0.f) return;
+        const auto a = (juce::uint8) juce::jlimit (0, 255, (int) (coverage * 255.f + 0.5f));
+        juce::PixelARGB src (a, c.getRed(), c.getGreen(), c.getBlue());
+        src.premultiply();
+        reinterpret_cast<juce::PixelARGB*> (data->getPixelPointer (x, y))->blend (src);
+    }
+
+    void line (float x0, float y0, float x1, float y1, juce::PixelARGB c, float alpha) noexcept
+    {
+        const bool steep = std::abs (y1 - y0) > std::abs (x1 - x0);
+        if (steep) { std::swap (x0, y0); std::swap (x1, y1); }
+        if (x0 > x1) { std::swap (x0, x1); std::swap (y0, y1); }
+        const float dx = x1 - x0, gradient = dx < 1e-4f ? 1.f : (y1 - y0) / dx;
+        const auto put = [&] (int major, int minor, float cov)
+        {
+            if (steep) plot (minor, major, c, cov * alpha);
+            else plot (major, minor, c, cov * alpha);
+        };
+        const int xs = (int) std::floor (x0 + 0.5f), xe = (int) std::floor (x1 + 0.5f);
+        float y = y0 + gradient * ((float) xs - x0);
+        for (int x = xs; x <= xe; ++x, y += gradient)
+        {
+            const float fy = std::floor (y), f = y - fy;
+            const float edge = (x == xs || x == xe) ? 0.5f : 1.f;   // shared end points
+            put (x, (int) fy, (1.f - f) * edge);
+            put (x, (int) fy + 1, f * edge);
+        }
+    }
+
+    juce::Image image;
+    std::unique_ptr<juce::Image::BitmapData> data;
+    juce::Point<float> origin;
+    float pixelScale = 1.f;
+};
+
+//==============================================================================
 class VoiceScope final : public juce::Component, private juce::Timer
 {
 public:
@@ -137,7 +228,7 @@ public:
         setPalette (palettes()[0]);
         for (auto& ch : ring) ch.fill (0.f);
         for (auto& trace : display) trace.fill (0.f);
-        for (auto& row : waterfall) row.fill (0.f);
+        for (auto& history : waterfall) for (auto& row : history) row.fill (0.f);
         binLevel.fill (0.f);
         formants.fill (0.f);
     }
@@ -201,6 +292,18 @@ public:
     }
     bool traceEnabled (Trace t) const noexcept { return traceButtons[(size_t) t]->getToggleState(); }
 
+    // Economy graphics: no bloom pass, half the waterfall history, 20 Hz.
+    void setEco (bool on)
+    {
+        if (eco == on) return;
+        eco = on;
+        stale = true;
+        if (isTimerRunning()) startTimerHz (frameRate());
+        repaint();
+    }
+    bool isEco() const noexcept { return eco; }
+    int frameRate() const noexcept { return eco ? 20 : 30; }
+
     // 0 (-60 dBFS) .. 1 (-12 dBFS) measured over the last tick.
     float measuredEnergy (EnergySource source) const noexcept
     {
@@ -231,6 +334,12 @@ public:
     uint64_t frameCount() const noexcept { return frames; }
     std::array<float, 3> formantFrequencies() const noexcept { return formants; }
     const std::array<float, bins>& binLevels() const noexcept { return binLevel; }
+    float waterfallPeak (Trace t) const noexcept
+    {
+        float peak = 0.f;
+        for (const float v : waterfall[(size_t) t][(size_t) waterfallHead]) peak = std::max (peak, v);
+        return peak;
+    }
 
     void resized() override
     {
@@ -288,10 +397,23 @@ private:
             tap.active.store (showing, std::memory_order_relaxed);
             tap.discard();
         }
-        if (showing) startTimerHz (30);
+        if (showing) startTimerHz (frameRate());
         else stopTimer();
     }
-    void timerCallback() override { advance (juce::Time::getMillisecondCounterHiRes()); }
+    void timerCallback() override
+    {
+        // A minimised or hidden host window sends no visibility change: idle
+        // at 4 Hz (no analysis, no drawing, no audio copy) until it returns.
+        const bool showing = isShowing();
+        if (showing != tap.active.load (std::memory_order_relaxed))
+        {
+            tap.active.store (showing, std::memory_order_relaxed);
+            tap.discard();
+            startTimerHz (showing ? frameRate() : 4);
+            lastMs = 0.0;
+        }
+        if (showing) advance (juce::Time::getMillisecondCounterHiRes());
+    }
 
     void collect()
     {
@@ -389,17 +511,20 @@ private:
                 for (size_t c = 0; c < (size_t) mappedWidth; ++c) shown[c] = std::max (0.f, shown[c] - fall);
         }
 
-        // Waterfall: one row every other frame from the first enabled trace.
+        // Waterfall: one row every other frame, kept for each trace so the
+        // OUTPUT / CARRIER / VOICE toggles work in both views.
         if (++waterfallTick >= 2)
         {
             waterfallTick = 0;
-            const size_t source = traceEnabled (output) ? output : traceEnabled (voice) ? voice : carrier;
             waterfallHead = (waterfallHead + 1) % waterfallRows;
-            auto& row = waterfall[(size_t) waterfallHead];
-            for (int b = 0; b < waterfallBands; ++b)
+            for (size_t t = 0; t < 3; ++t)
             {
-                const int c = juce::jlimit (0, mappedWidth - 1, (int) std::round ((double) b / (waterfallBands - 1) * (mappedWidth - 1)));
-                row[(size_t) b] = display[source][(size_t) c];
+                auto& row = waterfall[t][(size_t) waterfallHead];
+                for (int b = 0; b < waterfallBands; ++b)
+                {
+                    const int c = juce::jlimit (0, mappedWidth - 1, (int) std::round ((double) b / (waterfallBands - 1) * (mappedWidth - 1)));
+                    row[(size_t) b] = display[t][(size_t) c];
+                }
             }
         }
 
@@ -600,7 +725,7 @@ private:
 
         const float bright = tuning.visualBrightness;
         const float weight = widened (bright);
-        if (tuning.visualBloom > 0.f)
+        if (tuning.visualBloom > 0.f && ! eco)
             for (const auto t : orderOfTraces)
             {
                 if (paths[t].isEmpty()) continue;
@@ -647,43 +772,73 @@ private:
     void drawWaterfall (juce::Graphics& g)
     {
         // RMX-style perspective history: newest row at the front (bottom),
-        // older rows recede upward, narrower and dimmer.
-        const auto& c = coloursFor (traceEnabled (output) ? output : traceEnabled (voice) ? voice : carrier);
+        // older rows recede upward, narrower and dimmer. Each enabled trace has
+        // its own history in its own colour; rows are drawn oldest first and,
+        // within a row, carrier, voice, output, so newer rows always sit in
+        // front and the output stays on top of its own row. Carrier and voice
+        // keep the newer half of the history and no bloom pass.
+        const size_t orderOfTraces[] { carrier, voice, output };
+        const int shownRows = eco ? waterfallRows / 2 : waterfallRows;
+        const auto rowsFor = [&] (size_t t) { return t == output ? shownRows : shownRows / 2; };
         const float amp = tuning.visualAmplitude;
-        std::array<juce::Path, waterfallRows> rows;
-        for (int age = 0; age < waterfallRows; ++age)
+        std::array<bool, 3> shown {};
+        for (const auto t : orderOfTraces)
         {
-            const auto& row = waterfall[(size_t) ((waterfallHead - age + waterfallRows) % waterfallRows)];
-            const float depth = (float) age / (waterfallRows - 1);
+            if (! traceEnabled ((Trace) t)) continue;
+            float peak = 0.f;
+            for (int age = 0; age < rowsFor (t); ++age)
+                for (const float v : waterfall[t][(size_t) ((waterfallHead - age + waterfallRows) % waterfallRows)]) peak = std::max (peak, v);
+            shown[t] = peak > 0.004f;
+        }
+        const auto rowPoints = [&] (size_t t, int age, std::array<juce::Point<float>, waterfallBands>& out)
+        {
+            const auto& row = waterfall[t][(size_t) ((waterfallHead - age + waterfallRows) % waterfallRows)];
+            const float depth = (float) age / (shownRows - 1);
             const float perspective = 1.f - .36f * depth;
             for (int b = 0; b < waterfallBands; ++b)
             {
                 const float band = (float) b / (waterfallBands - 1);
                 const float level = row[(size_t) b];
-                const juce::Point<float> pt { plot.getCentreX() + (band - .5f) * plot.getWidth() * .96f * perspective,
-                                              plot.getY() + plot.getHeight() * (.97f - .62f * depth - level * level * .55f * perspective * amp) };
-                if (b == 0) rows[(size_t) age].startNewSubPath (pt);
-                else rows[(size_t) age].lineTo (pt);
+                out[(size_t) b] = { plot.getCentreX() + (band - .5f) * plot.getWidth() * .96f * perspective,
+                                    plot.getY() + plot.getHeight() * (.97f - .62f * depth - level * level * .55f * perspective * amp) };
             }
-        }
+        };
+        std::array<juce::Point<float>, waterfallBands> pts;
+
         const float bright = tuning.visualBrightness;
-        if (tuning.visualBloom > 0.f)
-            glows[output].draw (g, getWidth(), getHeight(), tuning.visualRadius, tuning.visualBloom, c.bloom, stale,
+        const float fadeStep = eco ? 0.83f : 0.91f;
+        if (tuning.visualBloom > 0.f && ! eco && shown[output])
+            glows[output].draw (g, getWidth(), getHeight(), tuning.visualRadius, tuning.visualBloom, coloursFor (output).bloom, stale,
                                 [&] (juce::Graphics& m)
                                 {
-                                    for (int age = waterfallRows - 1; age >= 0; --age)
+                                    // The newest rows carry the glow; past ~14 rows it is below 25 %.
+                                    for (int age = juce::jmin (shownRows, 14) - 1; age >= 0; --age)
                                     {
+                                        rowPoints (output, age, pts);
+                                        juce::Path path;
+                                        path.preallocateSpace (waterfallBands * 3 + 3);
+                                        path.startNewSubPath (pts[0]);
+                                        for (size_t b = 1; b < pts.size(); ++b) path.lineTo (pts[b]);
                                         m.setColour (juce::Colours::white.withAlpha (std::pow (0.90f, (float) age)));
-                                        m.strokePath (rows[(size_t) age], juce::PathStrokeType (age < 3 ? 4.f : 2.f));
+                                        m.strokePath (path, juce::PathStrokeType (age < 3 ? 4.f : 2.f));
                                     }
                                 });
-        for (int age = waterfallRows - 1; age >= 0; --age)
-        {
-            const float fade = 0.85f * std::pow (0.91f, (float) age);
-            const auto colour = brightened (age == 0 ? c.core : c.bloom.interpolatedWith (c.core, juce::jmax (0.f, 0.5f - age * 0.05f)), bright);
-            g.setColour (colour.withAlpha (juce::jmin (1.f, age == 0 ? 1.f : fade * bright)));
-            g.strokePath (rows[(size_t) age], juce::PathStrokeType (age == 0 ? 1.3f * widened (bright) : 0.9f));
-        }
+
+        const float scale = juce::jlimit (1.f, 4.f, g.getInternalContext().getPhysicalPixelScaleFactor());
+        canvas.begin (plot.expanded (0.f, 40.f).withTrimmedBottom (38.f), scale);
+        for (int age = shownRows - 1; age >= 0; --age)
+            for (const auto t : orderOfTraces)
+            {
+                if (! shown[t] || age >= rowsFor (t)) continue;
+                const auto& c = coloursFor (t);
+                const float share = t == output ? 1.f : 0.75f;
+                const float fade = 0.85f * std::pow (fadeStep, (float) age);
+                const auto colour = brightened (age == 0 ? c.core : c.bloom.interpolatedWith (c.core, juce::jmax (0.f, 0.5f - age * 0.05f)), bright);
+                rowPoints (t, age, pts);
+                canvas.polyline (pts.data(), waterfallBands, colour.withAlpha (juce::jmin (1.f, (age == 0 ? 1.f : fade * bright) * share)),
+                                 age == 0 ? (t == output ? 1.3f : 1.1f) * widened (bright) : 0.9f);
+            }
+        canvas.end (g);
     }
 
     void drawBins (juce::Graphics& g)
@@ -749,7 +904,7 @@ private:
     std::vector<ColumnBins> columnBins;
     int mappedWidth = -1;
     std::array<std::array<float, 1024>, 3> display {};
-    std::array<std::array<float, waterfallBands>, waterfallRows> waterfall {};
+    std::array<std::array<std::array<float, waterfallBands>, waterfallRows>, 3> waterfall {};
     int waterfallHead = 0, waterfallTick = 0;
     std::array<float, bins> binLevel {};
     std::array<float, 3> formants {}, formantAlpha {}, energy {};
@@ -760,12 +915,13 @@ private:
     juce::Font legendFont { juce::FontOptions (12.f) }, monoFont { juce::FontOptions (11.f) };
     VisualTuning tuning;
     std::array<VisualBloom, 3> glows;
+    LineCanvas canvas;
     LedGlow binGlow;
     float ledIntensity = 1.f, ledRadius = 1.f, ledOpacity = 1.f;
     juce::String engineName { "TALKBOX" };
     juce::Rectangle<float> plot, binArea, statusArea;
     int plotHeight = 170;
-    bool waterfallView = false, stale = true;
+    bool waterfallView = false, stale = true, eco = false;
     uint64_t frames = 0;
 };
 } // namespace lpcvis

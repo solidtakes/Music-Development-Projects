@@ -408,6 +408,13 @@ void RetroLook::drawButtonBackground (juce::Graphics& g, juce::Button& button, c
         if (on) { g.setColour (navySel); g.fillRoundedRectangle (r, 3.f); }
         else if (hovered) { g.setColour (juce::Colours::white.withAlpha (0.05f)); g.fillRoundedRectangle (r, 3.f); }
     }
+    else if (style == "chip")
+    {
+        g.setColour (cell);
+        g.fillRoundedRectangle (r.reduced (0.5f), 4.f);
+        g.setColour (on && button.isEnabled() ? lilac.withAlpha (0.8f) : hovered && button.isEnabled() ? outlineEdge : pillEdge);
+        g.drawRoundedRectangle (r.reduced (0.5f), 4.f, 1.f);
+    }
     else if (style == "outline" || style == "more")
     {
         const bool lit = style == "more" && on;
@@ -466,6 +473,17 @@ void RetroLook::drawButtonText (juce::Graphics& g, juce::TextButton& button, boo
     auto r = button.getLocalBounds().toFloat();
     const bool on = button.getToggleState();
     if (style == "ledbtn") return;   // drawn with the background
+    if (style == "chip")
+    {
+        g.setFont (legend (11.5f).withExtraKerningFactor (0.16f));
+        if (on && button.isEnabled()) glowText (g, button.getButtonText(), r, juce::Justification::centred, pal->ledOn);
+        else
+        {
+            g.setColour (labelInk.withAlpha (button.isEnabled() ? (hovered ? 1.f : 0.8f) : 0.3f));
+            g.drawText (button.getButtonText(), r, juce::Justification::centred, false);
+        }
+        return;
+    }
     if (style == "engine")
     {
         auto content = r.reduced (12.f, 0.f);
@@ -1232,7 +1250,28 @@ LPCVoiceLabEditor::LPCVoiceLabEditor (LPCVoiceLabProcessor& p)
     addAndMakeVisible (scope);
     logo.onUnlock = [this] { setVisualLabOpen (true); };
     addAndMakeVisible (logo);
-    visualLab.onChange = [this] (const lpcvis::VisualSettings& s) { setVisualSettings (s, true); };
+    visualLab.onChange = [this] (const lpcvis::VisualSettings& s)
+    {
+        auto next = s;   // ECO / GLARE belong to the header switches
+        next.eco = visuals.eco;
+        next.glare = visuals.glare;
+        setVisualSettings (next, true);
+    };
+
+    // Header: ECO (economy graphics) and GLARE (glass glare); local display
+    // preferences saved with the visuals, never parameters.
+    ecoButton.setComponentID ("eco");
+    ecoButton.setTitle ("Economy graphics");
+    ecoButton.setDescription ("Lighter drawing: no glare or bloom, steady glow, 20 frames per second");
+    glareButton.setComponentID ("glare");
+    glareButton.setTitle ("Screen glare");
+    for (auto* b : { &ecoButton, &glareButton })
+    {
+        b->getProperties().set ("style", "chip");
+        addAndMakeVisible (*b);
+    }
+    ecoButton.onClick = [this] { auto s = visuals; s.eco = ! s.eco; setVisualSettings (s, true); };
+    glareButton.onClick = [this] { auto s = visuals; s.glare = ! s.glare; setVisualSettings (s, true); };
     visualLab.onClose = [this] { setVisualLabOpen (false); };
     addChildComponent (visualLab);
 
@@ -1266,11 +1305,22 @@ void LPCVoiceLabEditor::setVisualSettings (const lpcvis::VisualSettings& s, bool
     visuals.palette = juce::jlimit (0, (int) lpcvis::palettes().size() - 1, visuals.palette);
     scope.setPalette (lpcvis::palettes()[(size_t) visuals.palette]);
     if (visualLab.isVisible()) visualLab.setSettings (visuals);
+    applyLook();
     lastLedOpacity = -1.f;
     background = {};
     reactiveFrame (0.0);
     if (save) visualsDirty = true;
     repaint();
+}
+
+void LPCVoiceLabEditor::applyLook()
+{
+    scope.setEco (visuals.eco);
+    ecoButton.setToggleState (visuals.eco, juce::dontSendNotification);
+    glareButton.setToggleState (visuals.glare, juce::dontSendNotification);
+    glareButton.setEnabled (! visuals.eco);
+    glareButton.setTooltip (visuals.eco ? "Glare is off in ECO" : juce::String());
+    shownSpill = -1.f;
 }
 
 // Called once per visualiser frame with measured energy: drives the reactive
@@ -1283,9 +1333,11 @@ void LPCVoiceLabEditor::reactiveFrame (double seconds)
     const auto live = lpcvis::effectiveTuning (visuals.values, r, energy);
     const auto& led = r.ranges[3];
     const float ledOpacity = led.enabled ? (led.high > 0.f ? live.ledBloom / led.high : 0.f) : 1.f;
-    applyVisuals (live, ledOpacity);
+    // ECO: glow sprites and the spill onto the metal hold still, so audio
+    // motion repaints only the visualiser.
+    applyVisuals (live, visuals.eco ? 1.f : ledOpacity);
 
-    spill = juce::jlimit (0.f, 1.f, (0.6f + 0.4f * energy) * juce::jmin (1.f, visuals.values.ledBloom));
+    spill = juce::jlimit (0.f, 1.f, (visuals.eco ? 0.6f : 0.6f + 0.4f * energy) * juce::jmin (1.f, visuals.values.ledBloom));
     if (expanded && std::abs (spill - shownSpill) > 0.03f)
     {
         shownSpill = spill;
@@ -1731,7 +1783,7 @@ void LPCVoiceLabEditor::rebuildBackground (float scale)
                             juce::roundToInt ((float) w * scale), juce::roundToInt ((float) h * scale), true);
     };
     background = make (false);
-    glare = make (true);
+    glare = showGlare() ? make (true) : juce::Image();
     spillImage = make (true);
     backgroundScale = scale;
     const auto& pal = lpcvis::palettes()[(size_t) visuals.palette];
@@ -1760,7 +1812,7 @@ void LPCVoiceLabEditor::rebuildBackground (float scale)
 
         g.setColour (juce::Colour (0xff3e4650));
         g.setFont (skin.mono (10.f));
-        g.drawText ("ALPHA 0.7.1", juce::Rectangle<float> (728.f, (float) mh - 18.f, 200.f, 14.f), juce::Justification::centredRight);
+        g.drawText ("ALPHA 0.7.2", juce::Rectangle<float> (728.f, (float) mh - 18.f, 200.f, 14.f), juce::Justification::centredRight);
 
         if (expanded)
         {
@@ -1828,6 +1880,7 @@ void LPCVoiceLabEditor::rebuildBackground (float scale)
         spillImage.clear (juce::Rectangle<float> (0.f, 0.f, (float) w, (float) mh).operator* (scale).toNearestInt());
     }
 
+    if (glare.isValid())
     {
         // Glass glare: a hard-edged diagonal sheen across each screen.
         juce::Graphics g (glare);
@@ -1913,6 +1966,8 @@ void LPCVoiceLabEditor::resized()
     presetChoice.setBounds (632, 18, 172, 36);
     nextPreset.setBounds (804, 22, 24, 28);
     moreButton.setBounds (844, 18, 84, 36);
+    ecoButton.setBounds (508, 18, 42, 36);
+    glareButton.setBounds (554, 18, 46, 36);
 
     const int stripY = mh - 20 - 92;
     const int scopeH = stripY - 12 - 68;

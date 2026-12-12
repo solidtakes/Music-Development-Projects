@@ -125,6 +125,8 @@ struct VisualSettings
     VisualTuning values;
     ReactiveSettings reactive;
     int palette = 0;
+    bool glare = true;   // glass glare over the screens
+    bool eco = false;    // economy graphics: no glare or bloom, static glow, 20 Hz
 };
 
 // One-pole follower with separate attack and release, independent of frame rate.
@@ -494,6 +496,8 @@ inline juce::String toText (const VisualSettings& s)
     juce::XmlElement xml { "LPCVL_VISUALS" };
     xml.setAttribute ("version", 1);
     xml.setAttribute ("palette", s.palette);
+    xml.setAttribute ("glare", s.glare ? 1 : 0);
+    xml.setAttribute ("eco", s.eco ? 1 : 0);
     for (const auto& control : tuningControls()) xml.setAttribute (control.id, (double) (s.values.*control.value));
     xml.setAttribute ("source", (int) s.reactive.source);
     xml.setAttribute ("strength", (double) s.reactive.strength);
@@ -522,6 +526,8 @@ inline bool fromText (const juce::String& text, VisualSettings& out)
     };
     VisualSettings loaded;
     loaded.palette = juce::jlimit (0, (int) palettes().size() - 1, xml->getIntAttribute ("palette", 0));
+    loaded.glare = xml->getIntAttribute ("glare", 1) != 0;
+    loaded.eco = xml->getIntAttribute ("eco", 0) != 0;
     for (const auto& control : tuningControls())
         loaded.values.*control.value = read (control.id, loaded.values.*control.value, control.low, control.high);
     loaded.reactive.source = (EnergySource) juce::jlimit (0, 3, xml->getIntAttribute ("source", 0));

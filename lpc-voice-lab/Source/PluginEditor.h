@@ -257,6 +257,8 @@ private:
     void repaintLeds();
     void rebuildBackground (float scale);
     void repaintFrame();
+    void applyLook();
+    bool showGlare() const noexcept { return visuals.glare && ! visuals.eco; }
     int mainHeight() const noexcept { return expanded ? kMainExpanded : kSimpleHeight; }
     juce::Rectangle<int> bayBounds() const noexcept;
 
@@ -293,6 +295,7 @@ private:
 
     juce::TextButton talkBoxButton { "TALKBOX" }, nuVoButton { "NUVO" }, nuWahButton { "NUWAH" };
     juce::TextButton moreButton { "MORE" };
+    juce::TextButton ecoButton { "ECO" }, glareButton { "GLARE" };
     juce::TextButton programButton { "PROGRAM" };
     juce::ComboBox presetChoice;
     juce::TextButton prevPreset { "<" }, nextPreset { ">" };

@@ -573,19 +573,73 @@ void runAudio (LPCVoiceLabProcessor& p, Material& material, int samples, int blo
 
 LPCVoiceLabEditor& asEditor (juce::AudioProcessorEditor& e) { return dynamic_cast<LPCVoiceLabEditor&> (e); }
 
+// Alpha 0.7.2: ECO and GLARE are local display preferences (not parameters,
+// not automation); the waterfall keeps a history per trace.
+void ecoGlareAndWaterfallTraces()
+{
+    lpcvis::VisualSettings defaults;
+    lpcvis::VisualSettings changed;
+    changed.eco = true;
+    changed.glare = false;
+    lpcvis::VisualSettings restored;
+    const bool parsed = lpcvis::preferences::fromText (lpcvis::preferences::toText (changed), restored);
+    check (! defaults.eco && defaults.glare && parsed && restored.eco && ! restored.glare,
+           "ECO defaults off, GLARE on; both persist in the visual preferences");
+
+    LPCVoiceLabProcessor p;
+    p.enableAllBuses();
+    p.prepareToPlay (48000, 256);
+    check (p.apvts.getParameter ("eco") == nullptr && p.apvts.getParameter ("glare") == nullptr,
+           "ECO / GLARE are not plug-in parameters");
+    std::unique_ptr<juce::AudioProcessorEditor> base (p.createEditor());
+    auto& editor = asEditor (*base);
+    auto& scope = editor.visualiser();
+    auto* eco = dynamic_cast<juce::Button*> (editor.findChildWithID ("eco"));
+    auto* glare = dynamic_cast<juce::Button*> (editor.findChildWithID ("glare"));
+    bool ok = eco != nullptr && glare != nullptr && eco->isVisible() && glare->isVisible()
+           && ! scope.isEco() && scope.frameRate() == 30 && glare->getToggleState();
+    if (ok)
+    {
+        glare->onClick();
+        ok = ! editor.visualSettings().glare && ! glare->getToggleState() && ! editor.visualSettings().eco;
+        glare->onClick();
+        eco->onClick();
+        ok = ok && editor.visualSettings().eco && scope.isEco() && scope.frameRate() == 20 && ! glare->isEnabled()
+                && editor.visualSettings().glare;   // GLARE choice kept, just not drawn in ECO
+        eco->onClick();
+        ok = ok && ! scope.isEco() && scope.frameRate() == 30 && glare->isEnabled();
+    }
+    check (ok, "ECO / GLARE header switches drive the editor and visualiser");
+
+    if (auto* b = dynamic_cast<juce::Button*> (scope.findChildWithID ("view_waterfall"))) b->onClick();
+    scope.setAnalysisActiveForTest (true);
+    Material material;
+    double now = 1000.0;
+    for (int frame = 0; frame < 20; ++frame)
+    {
+        runAudio (p, material, 1600);
+        scope.advance (now += 33.3);
+    }
+    using T = lpcvis::VoiceScope::Trace;
+    check (scope.isWaterfall() && scope.waterfallPeak (T::output) > 0.01f && scope.waterfallPeak (T::carrier) > 0.01f
+               && scope.waterfallPeak (T::voice) > 0.01f,
+           "waterfall keeps an output, carrier and voice history");
+}
+
 void captureEditor (const juce::File& directory)
 {
     check (directory.createDirectory().wasOk(), "create screenshot directory");
-    struct Shot { const char* file; Mode mode; bool expanded; bool waterfall; int palette; };
+    struct Shot { const char* file; Mode mode; bool expanded; bool waterfall; int palette; bool glare = true; bool eco = false; };
     const Shot shots[] {
-        { "LPC-071-Simple-TalkBox.png",     Mode::talkBox, false, false, 0 },
-        { "LPC-071-Simple-NuWah.png",       Mode::nuWah,   false, false, 0 },
-        { "LPC-071-Simple-Waterfall.png",   Mode::nuVo,    false, true,  0 },
-        { "LPC-071-Expanded-TalkBox.png",   Mode::talkBox, true,  false, 0 },
-        { "LPC-071-Expanded-NuVo.png",      Mode::nuVo,    true,  false, 0 },
-        { "LPC-071-Expanded-NuWah.png",     Mode::nuWah,   true,  true,  0 },
-        { "LPC-071-Compare-Black-Green.png", Mode::talkBox, true, false, 1 },
-        { "LPC-071-Compare-RMX-Red.png",    Mode::talkBox, false, false, 2 } };
+        { "LPC-072-Simple-TalkBox.png",       Mode::talkBox, false, false, 0 },
+        { "LPC-072-Simple-Waterfall-3.png",   Mode::talkBox, false, true,  0 },
+        { "LPC-072-Simple-NoGlare.png",       Mode::talkBox, false, false, 0, false },
+        { "LPC-072-Simple-ECO.png",           Mode::talkBox, false, true,  0, true, true },
+        { "LPC-072-Simple-NuWah.png",         Mode::nuWah,   false, false, 0 },
+        { "LPC-072-Expanded-TalkBox.png",     Mode::talkBox, true,  false, 0 },
+        { "LPC-072-Expanded-NuVo-Waterfall.png", Mode::nuVo, true,  true,  0 },
+        { "LPC-072-Expanded-NuWah-ECO.png",   Mode::nuWah,   true,  false, 0, true, true },
+        { "LPC-072-Compare-Black-Green.png",  Mode::talkBox, true,  false, 1 } };
     for (const auto& shot : shots)
     {
         LPCVoiceLabProcessor p;
@@ -598,6 +652,8 @@ void captureEditor (const juce::File& directory)
         p.voiceModeChanged.dispatchPendingMessages();
         auto settings = editor.visualSettings();
         settings.palette = shot.palette;
+        settings.glare = shot.glare;
+        settings.eco = shot.eco;
         editor.setVisualSettings (settings);
         if (shot.expanded)
             if (auto* more = dynamic_cast<juce::Button*> (editor.findChildWithID ("more"))) more->onClick();
@@ -639,18 +695,27 @@ void frameBenchmark()
     auto& scope = editor.visualiser();
     scope.setAnalysisActiveForTest (true);
     Material material;
-    const auto run = [&] (bool expanded, bool bloom, float scale, bool scopeOnly)
+    // NORMAL = factory look; NO GLARE = the same without the glass glare;
+    // ECO = economy mode (no glare or bloom, static glow, 20 Hz);
+    // NO BLOOM = every glow slider at zero (the 0.7.0 "bloom off" row).
+    enum class Look { normal, noGlare, eco, noBloom };
+    const auto run = [&] (bool expanded, Look look, float scale, bool scopeOnly, bool waterfall)
     {
         if (editor.isExpanded() != expanded)
             if (auto* more = dynamic_cast<juce::Button*> (editor.findChildWithID ("more"))) more->onClick();
+        if (scope.isWaterfall() != waterfall)
+            if (auto* b = dynamic_cast<juce::Button*> (scope.findChildWithID (waterfall ? "view_waterfall" : "view_spectrum"))) b->onClick();
         auto s = lpcvis::VisualSettings {};
-        if (! bloom)
+        s.glare = look == Look::normal;
+        s.eco = look == Look::eco;
+        if (look == Look::noBloom)
         {
             s.values.visualBloom = s.values.ledBloom = s.values.vuBloom = 0.f;
             for (auto& r : s.reactive.ranges) r.enabled = false;
             s.reactive.ranges[0].enabled = s.reactive.ranges[1].enabled = true;   // motion only
         }
         editor.setVisualSettings (s);
+        const int fps = scope.frameRate();
         juce::Component& target = scopeOnly ? static_cast<juce::Component&> (scope) : editor;
         juce::Image image (juce::Image::ARGB, juce::roundToInt ((float) target.getWidth() * scale),
                            juce::roundToInt ((float) target.getHeight() * scale), true);
@@ -674,20 +739,30 @@ void frameBenchmark()
         double mean = 0.0;
         for (const double t : times) mean += t;
         mean /= (double) times.size();
-        std::printf ("  %-9s %-6s bloom %-3s %.0fx : mean %6.2f ms   p95 %6.2f ms\n",
-                     scopeOnly ? "scope" : "editor", expanded ? "expand" : "simple", bloom ? "on" : "off",
-                     scale, mean, times[(size_t) (times.size() * 0.95)]);
-        return mean;
+        const char* names[] { "NORMAL", "NO GLARE", "ECO", "NO BLOOM" };
+        std::printf ("  %-6s %-6s %-9s %-8s %.0fx : mean %6.2f ms   p95 %6.2f ms   %2d fps = %5.0f ms/s\n",
+                     scopeOnly ? "scope" : "editor", expanded ? "expand" : "simple", waterfall ? "waterfall" : "spectrum",
+                     names[(int) look], scale, mean, times[(size_t) (times.size() * 0.95)], fps, mean * fps);
+        return std::make_pair (mean, look == Look::eco ? mean * fps : 0.0);
     };
-    std::printf ("\nGUI frame time (analysis + paint, software renderer):\n");
+    std::printf ("\nGUI frame time (analysis + full-window paint, software renderer, all three traces on):\n");
     double worst = 0.0;
+    std::map<std::string, double> load;
     for (const float scale : { 1.f, 2.f })
-        for (const bool bloom : { true, false })
-        {
-            worst = std::max (worst, run (false, bloom, scale, true));
-            worst = std::max (worst, run (false, bloom, scale, false));
-            worst = std::max (worst, run (true, bloom, scale, false));
-        }
+        for (const bool waterfall : { false, true })
+            for (const auto look : { Look::normal, Look::noGlare, Look::eco, Look::noBloom })
+                for (const bool expanded : { false, true })
+                {
+                    // Per frame the host repaints the visualiser (plus the glare
+                    // over it): that is what has to fit the frame budget. The
+                    // full-editor rows are the cost of a complete window redraw.
+                    if (! expanded)
+                        worst = std::max (worst, run (false, look, scale, true, waterfall).first);
+                    const auto [mean, ecoLoad] = run (expanded, look, scale, false, waterfall);
+                    const auto key = std::to_string ((int) scale) + (waterfall ? "w" : "s") + (expanded ? "e" : "m");
+                    if (look == Look::normal) load[key] = mean * 30.0;
+                    if (look == Look::eco) check (ecoLoad < load[key], ("ECO costs less per second than NORMAL " + key).c_str());
+                }
 
     std::printf ("\nAudio callback, 64-sample blocks, 48 kHz (visualiser feed off / on):\n");
     for (const bool feed : { false, true })
@@ -714,7 +789,7 @@ void frameBenchmark()
         std::printf ("  feed %-3s : mean %6.2f us / block   (budget 1333 us)\n", feed ? "on" : "off",
                      1000.0 * total / blocks);
     }
-    check (worst < 33.0, "GUI frame fits a 30 Hz frame budget", "worst mean " + juce::String (worst, 2).toStdString() + " ms");
+    check (worst < 33.0, "visualiser frame fits a 30 Hz frame budget", "worst mean " + juce::String (worst, 2).toStdString() + " ms");
 }
 
 // Alpha 0.7.0: the visualiser feed never changes the audio, the VISUAL LAB is
@@ -1101,6 +1176,7 @@ int main (int argc, char** argv)
     nuWahStateAndAudio();
     articulationStateAndEditor();
     visualEngineChecks();
+    ecoGlareAndWaterfallTraces();
     if (argc == 3 && juce::String (argv[1]) == "--editor-screenshots")
         captureEditor (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
     if (argc == 2 && juce::String (argv[1]) == "--frame-bench")
