@@ -9,11 +9,13 @@
  *   - A host session restore never reports nonParameterStateChanged; user
  *     mode changes and preset loads still do.
  *
- * Alpha 0.7.0 (retro GUI): the editor is now 960 x 600 (simple) or 960 x 940
- * (expanded, MORE). TUNING ("adv") and ARTICULATION ("art") are tabs of the
- * expanded panel, present for every engine; NuWah shows its own tuning there
- * and a note in place of articulation. Assertions that named the old 480 px
- * height or the old ADV/ART toggles follow that layout; what they protect
+ * Alpha 0.7.1 (black + cyan GUI): the editor is 960 x 600 (simple) or 960 x 977
+ * (MORE opens the aluminium drawer). The drawer shows every fader of the
+ * selected engine at once (TONE, TUNING, ARTICULATION; NuWah: TONE and its
+ * envelope), so the TUNING / ARTICULATION tabs and the NuWah note are gone and
+ * one RESET ALL replaces the per-section resets on screen. The per-section reset
+ * buttons keep their IDs (hidden) so each reset is still tested on its own.
+ * Assertions that opened a tab now open the drawer with MORE; what they protect
  * (IDs, attachments, per-engine panels, per-engine reset) is unchanged.
  */
 
@@ -574,18 +576,16 @@ LPCVoiceLabEditor& asEditor (juce::AudioProcessorEditor& e) { return dynamic_cas
 void captureEditor (const juce::File& directory)
 {
     check (directory.createDirectory().wasOk(), "create screenshot directory");
-    struct Shot { const char* file; Mode mode; bool expanded; const char* tab; bool waterfall; int palette; };
+    struct Shot { const char* file; Mode mode; bool expanded; bool waterfall; int palette; };
     const Shot shots[] {
-        { "LPC-070-Simple-TalkBox.png",          Mode::talkBox, false, nullptr,    false, 0 },
-        { "LPC-070-Simple-NuWah.png",            Mode::nuWah,   false, nullptr,    false, 0 },
-        { "LPC-070-Simple-Waterfall.png",        Mode::nuVo,    false, nullptr,    true,  0 },
-        { "LPC-070-Expanded-Tone.png",           Mode::talkBox, true,  "tab_tone", false, 0 },
-        { "LPC-070-Expanded-TalkBox-Tuning.png", Mode::talkBox, true,  "adv",      false, 0 },
-        { "LPC-070-Expanded-NuVo-Tuning.png",    Mode::nuVo,    true,  "adv",      false, 0 },
-        { "LPC-070-Expanded-NuWah-Tuning.png",   Mode::nuWah,   true,  "adv",      false, 0 },
-        { "LPC-070-Expanded-NuVo-Articulation.png", Mode::nuVo, true,  "art",      false, 0 },
-        { "LPC-070-Compare-RMX-Red.png",         Mode::talkBox, false, nullptr,    false, 2 },
-        { "LPC-070-Compare-Silver-Cyan.png",     Mode::talkBox, false, nullptr,    false, 1 } };
+        { "LPC-071-Simple-TalkBox.png",     Mode::talkBox, false, false, 0 },
+        { "LPC-071-Simple-NuWah.png",       Mode::nuWah,   false, false, 0 },
+        { "LPC-071-Simple-Waterfall.png",   Mode::nuVo,    false, true,  0 },
+        { "LPC-071-Expanded-TalkBox.png",   Mode::talkBox, true,  false, 0 },
+        { "LPC-071-Expanded-NuVo.png",      Mode::nuVo,    true,  false, 0 },
+        { "LPC-071-Expanded-NuWah.png",     Mode::nuWah,   true,  true,  0 },
+        { "LPC-071-Compare-Black-Green.png", Mode::talkBox, true, false, 1 },
+        { "LPC-071-Compare-RMX-Red.png",    Mode::talkBox, false, false, 2 } };
     for (const auto& shot : shots)
     {
         LPCVoiceLabProcessor p;
@@ -600,7 +600,7 @@ void captureEditor (const juce::File& directory)
         settings.palette = shot.palette;
         editor.setVisualSettings (settings);
         if (shot.expanded)
-            if (auto* tab = dynamic_cast<juce::Button*> (editor.findChildWithID (shot.tab))) tab->onClick();
+            if (auto* more = dynamic_cast<juce::Button*> (editor.findChildWithID ("more"))) more->onClick();
         if (shot.waterfall)
             if (auto* b = dynamic_cast<juce::Button*> (editor.visualiser().findChildWithID ("view_waterfall"))) b->onClick();
         auto& scope = editor.visualiser();
@@ -840,9 +840,9 @@ void nuVoTuningStateAndAutomation()
     auto* width = dynamic_cast<juce::Slider*> (editor->findChildWithID ("nuvo_width"));
     auto* tbWidth = dynamic_cast<juce::Slider*> (editor->findChildWithID ("tb_width"));
     auto* reset = dynamic_cast<juce::Button*> (editor->findChildWithID ("tuning_reset"));
-    auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv"));
+    auto* resetAll = editor->findChildWithID ("reset_all");
     auto* more = dynamic_cast<juce::Button*> (editor->findChildWithID ("more"));
-    if (width == nullptr || tbWidth == nullptr || reset == nullptr || adv == nullptr || more == nullptr)
+    if (width == nullptr || tbWidth == nullptr || reset == nullptr || resetAll == nullptr || more == nullptr)
     {
         check (false, "Advanced Tuning editor controls present");
         return;
@@ -851,9 +851,8 @@ void nuVoTuningStateAndAutomation()
     p.voiceModeChanged.dispatchPendingMessages();
     const bool closedByDefault = ! width->isVisible() && ! tbWidth->isVisible()
                               && editor->getHeight() == LPCVoiceLabEditor::kSimpleHeight;
-    adv->setToggleState (true, juce::dontSendNotification);
-    adv->onClick();
-    const bool nuVoPanel = width->isVisible() && ! tbWidth->isVisible() && reset->isVisible()
+    more->onClick();   // MORE: the drawer shows the selected engine's faders
+    const bool nuVoPanel = width->isVisible() && ! tbWidth->isVisible() && resetAll->isVisible()
                         && editor->getHeight() == LPCVoiceLabEditor::kExpandedHeight;
     p.setVoiceMode (Mode::talkBox, false);
     p.voiceModeChanged.dispatchPendingMessages();
@@ -861,7 +860,7 @@ void nuVoTuningStateAndAutomation()
     more->onClick();   // LESS
     const bool closedAgain = ! tbWidth->isVisible() && editor->getHeight() == LPCVoiceLabEditor::kSimpleHeight;
     check (closedByDefault && nuVoPanel && talkBoxPanel && closedAgain,
-           "TUNING tab opens the selected engine's tuning, hidden by default");
+           "drawer shows the selected engine's tuning, hidden by default");
     p.setVoiceMode (Mode::nuVo, false);
     p.voiceModeChanged.dispatchPendingMessages();
 
@@ -968,12 +967,12 @@ void nuWahStateAndAudio()
     auto* sens = editor->findChildWithID ("nuwah_sensitivity");
     auto* natural = editor->findChildWithID ("nuwah_natural");
     auto* quality = editor->findChildWithID ("quality");
-    auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv"));
+    auto* more = dynamic_cast<juce::Button*> (editor->findChildWithID ("more"));
     auto* tbWidth = editor->findChildWithID ("tb_width");
-    if (adv != nullptr) adv->onClick();   // expanded, TUNING tab
+    if (more != nullptr) more->onClick();   // drawer open
     p.setVoiceMode (Mode::nuWah, false);
     p.voiceModeChanged.dispatchPendingMessages();
-    const bool wahView = sens && natural && quality && adv && tbWidth && sens->isVisible() && natural->isVisible()
+    const bool wahView = sens && natural && quality && more && tbWidth && sens->isVisible() && natural->isVisible()
                       && ! quality->isVisible() && ! tbWidth->isVisible();
     p.setVoiceMode (Mode::talkBox, false);
     p.voiceModeChanged.dispatchPendingMessages();
@@ -1035,29 +1034,28 @@ void articulationStateAndEditor()
 
     LPCVoiceLabProcessor p;
     std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
-    auto* art = dynamic_cast<juce::Button*> (editor->findChildWithID ("art"));
-    auto* adv = dynamic_cast<juce::Button*> (editor->findChildWithID ("adv"));
+    auto* more = dynamic_cast<juce::Button*> (editor->findChildWithID ("more"));
     auto* tbRres = editor->findChildWithID ("art_tb_rres");
     auto* nvRres = editor->findChildWithID ("art_nv_rres");
     auto* nvSrc = editor->findChildWithID ("art_nv_src");
     auto* reset = editor->findChildWithID ("art_reset");
-    auto* note = editor->findChildWithID ("art_note");
+    auto* resetAll = editor->findChildWithID ("reset_all");
+    auto* nvWidth = editor->findChildWithID ("nuvo_width");
+    auto* attack = editor->findChildWithID ("nuwah_attack");
     const int closedHeight = editor->getHeight();
-    bool ok = art && adv && tbRres && nvRres && nvSrc && reset && note && ! tbRres->isVisible();
+    bool ok = more && tbRres && nvRres && nvSrc && reset && resetAll && nvWidth && attack && ! tbRres->isVisible();
     if (ok)
     {
-        art->setToggleState (true, juce::dontSendNotification); art->onClick();
-        ok = tbRres->isVisible() && ! nvRres->isVisible() && reset->isVisible() && editor->getHeight() > closedHeight;
+        more->onClick();
+        ok = tbRres->isVisible() && ! nvRres->isVisible() && resetAll->isVisible() && editor->getHeight() > closedHeight;
         p.setVoiceMode (Mode::nuVo, false);
         p.voiceModeChanged.dispatchPendingMessages();
-        ok = ok && nvRres->isVisible() && nvSrc->isVisible() && ! tbRres->isVisible();
-        adv->setToggleState (true, juce::dontSendNotification); adv->onClick();
-        ok = ok && ! nvRres->isVisible() && ! art->getToggleState();
-        art->setToggleState (true, juce::dontSendNotification); art->onClick();
-        ok = ok && nvRres->isVisible() && ! adv->getToggleState();
+        // ARTICULATION and TUNING are shown together for the selected engine.
+        ok = ok && nvRres->isVisible() && nvSrc->isVisible() && nvWidth->isVisible() && ! tbRres->isVisible();
         p.setVoiceMode (Mode::nuWah, false);
         p.voiceModeChanged.dispatchPendingMessages();
-        ok = ok && ! nvRres->isVisible() && ! tbRres->isVisible() && note->isVisible() && ! reset->isVisible();
+        ok = ok && ! nvRres->isVisible() && ! tbRres->isVisible() && attack->isVisible() && resetAll->isVisible()
+                && ! reset->isVisible();
     }
     bool follows = true;
     for (const auto& spec : LPCVoiceLabProcessor::articulation)
@@ -1071,7 +1069,7 @@ void articulationStateAndEditor()
             follows = follows && slider != nullptr && std::abs (slider->getValue() - target) < 0.051
                    && slider->isDoubleClickReturnEnabled();
         }
-    check (ok && follows, "ART tab follows the engine, excludes TUNING, NuWah note; faders follow automation");
+    check (ok && follows, "drawer articulation follows the engine, with its tuning; NuWah shows its envelope; faders follow automation");
 }
 
 } // namespace

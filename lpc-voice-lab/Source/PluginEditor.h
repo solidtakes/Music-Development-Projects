@@ -9,9 +9,10 @@
 #include <memory>
 
 //==============================================================================
-// Alpha 0.7.0 retro look: brushed aluminium, dark condensed legends, purple
-// accents, green LED faders with Gaussian glow. Every parameter control keeps
-// its ID, range and attachment from Alpha 0.6.1.
+// Alpha 0.7.1 look: black chassis with the visualiser as the main plugin, cyan
+// 8-segment readouts, purple accents, and an aluminium drawer (MORE) holding one
+// black bay with presets, switches and every fader. Every parameter control
+// keeps its ID, range and attachment from Alpha 0.6.1.
 class RetroLook final : public juce::LookAndFeel_V4
 {
 public:
@@ -23,11 +24,10 @@ public:
     // LED state shared by every fader (rendering only).
     void setLedState (const lpcvis::Palette&, float segment, float bloomIntensity, float bloomRadius, float bloomOpacity);
     void setDimmed (bool d) noexcept { dimmed = d; }
+    bool isDimmed() const noexcept { return dimmed; }
     const lpcvis::Palette& palette() const noexcept { return *pal; }
 
     juce::Slider::SliderLayout getSliderLayout (juce::Slider&) override;
-    juce::Label* createSliderTextBox (juce::Slider&) override;
-    void drawLabel (juce::Graphics&, juce::Label&) override;
     void drawLinearSlider (juce::Graphics&, int, int, int, int, float, float, float,
                            juce::Slider::SliderStyle, juce::Slider&) override;
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool, bool) override;
@@ -37,8 +37,13 @@ public:
     void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
     juce::Font getPopupMenuFont() override { return legend (16.0f); }
 
-    void drawFootswitch (juce::Graphics&, juce::Button&, bool ledOn, bool hovered, bool pressed);
     void drawLedRun (juce::Graphics&, juce::Rectangle<float> first, int count, juce::Point<float> step);
+
+    // Segmented option row: caption, then one cell per option.
+    void drawSegmented (juce::Graphics&, juce::Rectangle<int>, const juce::String& caption,
+                        const juce::StringArray& options, int selected, int hovered);
+    int segmentAt (juce::Rectangle<int>, const juce::String& caption, const juce::StringArray& options, float x);
+    int segmentedWidth (const juce::String& caption, const juce::StringArray& options);
 
     juce::Typeface::Ptr oswald;
 
@@ -50,56 +55,125 @@ private:
 };
 
 //==============================================================================
-// Vertical LED fader. Clicks on the caption above the column are ignored, so
-// only the column and the readout respond.
+// 8-segment digits: renders text (digits, '-', '.', ' ') right-aligned into
+// a fixed number of cells; unlit segments stay faintly visible.
+namespace sevenseg
+{
+    void draw (juce::Graphics&, juce::Rectangle<float> area, const juce::String& text, int cells,
+               juce::Colour on, juce::Colour off, bool glow);
+    juce::String digitsOf (const juce::String& readout);   // "+3.0 dB" -> "3.0"
+}
+
+//==============================================================================
+// Main readout: a parameter slider drawn as a dark cell with caption, 4-digit
+// 8-segment value, unit, and ◂ ▸ steppers. Drag vertically or scroll to change,
+// double-click for the default.
+class SegReadout final : public juce::Slider
+{
+public:
+    explicit SegReadout (RetroLook& l) : look (l)
+    {
+        setSliderStyle (juce::Slider::RotaryVerticalDrag);
+        setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        setMouseDragSensitivity (240);
+        setRepaintsOnMouseActivity (true);
+    }
+    juce::String caption, unit;
+    double step = 1.0;
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void stepBy (int direction);
+
+private:
+    juce::Rectangle<float> stepperArea (bool right) const;
+    RetroLook& look;
+    bool stepping = false;
+    juce::Image cache;
+    juce::String cacheKey;
+};
+
+//==============================================================================
+// Thin 16-segment fader with its name rotated underneath. Clicking it (or its
+// name) makes it the SELECTED readout.
 class LedFader final : public juce::Slider
 {
 public:
-    bool hitTest (int x, int y) override
+    std::function<void (LedFader&)> onPick;
+    void mouseDown (const juce::MouseEvent& e) override
     {
-        const int captionH = (int) getProperties().getWithDefault ("captionH", 18);
-        return y >= captionH && juce::Slider::hitTest (x, y);
+        if (onPick) onPick (*this);
+        if (e.position.y <= (float) (int) getProperties().getWithDefault ("columnH", 102))
+            juce::Slider::mouseDown (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.mouseDownPosition.y <= (float) (int) getProperties().getWithDefault ("columnH", 102))
+            juce::Slider::mouseDrag (e);
     }
 };
 
 //==============================================================================
-// Stacked option selector used for Order and Fricative Source: a ComboBox (so
-// the APVTS ComboBoxAttachment and host automation behave exactly as before)
-// that draws its items as illuminated buttons and needs no popup.
+// OFF / ON segmented switch for a ToggleButton: clicking the lit option does
+// nothing, clicking the other one toggles (so the ButtonAttachment is unchanged).
+class SegToggle final : public juce::ToggleButton
+{
+public:
+    using juce::ToggleButton::ToggleButton;
+    std::function<int (float)> optionAt;
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const int option = optionAt ? optionAt (e.position.x) : -1;
+        ignore = option < 0 || option == (getToggleState() ? 1 : 0);
+        if (! ignore) juce::ToggleButton::mouseDown (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! ignore) juce::ToggleButton::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! ignore) juce::ToggleButton::mouseUp (e);
+        ignore = false;
+    }
+
+private:
+    bool ignore = false;
+};
+
+//==============================================================================
+// Order and Fricative Source: a ComboBox (so the APVTS ComboBoxAttachment and
+// host automation behave as before) drawn as a segmented option row.
 class ChoiceBox final : public juce::ComboBox
 {
 public:
     explicit ChoiceBox (RetroLook& l) : look (l) {}
     juce::StringArray shortNames;   // drawn labels; item texts stay the full names
     juce::String caption;
+    int preferredWidth();
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override {}
     void mouseDrag (const juce::MouseEvent&) override {}
 
 private:
-    juce::Rectangle<float> optionArea() const;
+    juce::StringArray labels() const;
     RetroLook& look;
 };
 
 //==============================================================================
-// Voice / Carrier / Output level meters (expanded mode).
-class LevelMeters final : public juce::Component, private juce::Timer
+// SELECTED row: name of the last touched fader and its value in 8 segments.
+class SelectedReadout final : public juce::Component
 {
 public:
-    LevelMeters (LPCVoiceLabProcessor&, RetroLook&);
+    explicit SelectedReadout (RetroLook& l) : look (l) { setInterceptsMouseClicks (false, false); }
+    void show (juce::Slider*);
+    void refresh();
+    juce::Slider* current() const noexcept { return slider; }
     void paint (juce::Graphics&) override;
-    void setGlow (float intensity, float radius, float opacity, float segment);
-    void visibilityChanged() override { if (isShowing()) startTimerHz (24); else stopTimer(); }
-    void parentHierarchyChanged() override { visibilityChanged(); }
 
 private:
-    void timerCallback() override;
-    LPCVoiceLabProcessor& processor;
     RetroLook& look;
-    std::array<float, 3> shown {};
-    lpcvis::LedGlow glow;
-    float segment = 1.f;
+    juce::Component::SafePointer<juce::Slider> slider;
+    juce::String shownText;
 };
 
 //==============================================================================
@@ -139,12 +213,13 @@ class LPCVoiceLabEditor final : public juce::AudioProcessorEditor,
                                 private juce::ChangeListener
 {
 public:
-    static constexpr int kWidth = 960, kSimpleHeight = 600, kExpandedHeight = 940;
+    static constexpr int kWidth = 960, kSimpleHeight = 600, kMainExpanded = 540, kExpandedHeight = 977;
 
     explicit LPCVoiceLabEditor (LPCVoiceLabProcessor&);
     ~LPCVoiceLabEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
 
     // Test / benchmark access.
@@ -155,13 +230,10 @@ public:
     bool isExpanded() const noexcept { return expanded; }
 
 private:
-    enum class Tab { tone, tuning, articulation };
-
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void refreshVoiceModeDisplay();
     void setExpanded (bool);
-    void openTab (Tab);
     void applyFactoryPreset (int);
     void refreshPresetList();
     void refreshTiles();
@@ -175,22 +247,29 @@ private:
     juce::File presetFolder() const;
     void showPresetError (const juce::String&) const;
     void resetParameters (const juce::StringArray&);
-    void applyVisuals (const lpcvis::VisualTuning& live, float ledOpacity, float vuOpacity);
+    void resetAll();
+    void applyVisuals (const lpcvis::VisualTuning& live, float ledOpacity);
     void reactiveFrame (double seconds);
     void setVisualLabOpen (bool);
-    void setupFader (LedFader&, const juce::String& id, const juce::String& caption, bool main);
-    void setMainSegments (int);
+    void setupFader (LedFader&, const juce::String& id, const juce::String& caption);
+    void setupReadout (SegReadout&, const juce::String& id, const juce::String& caption, const juce::String& unit, double step);
+    void pick (juce::Slider&);
     void repaintLeds();
-    void layoutAdvanced (const std::vector<juce::Component*>&);
     void rebuildBackground (float scale);
+    void repaintFrame();
+    int mainHeight() const noexcept { return expanded ? kMainExpanded : kSimpleHeight; }
+    juce::Rectangle<int> bayBounds() const noexcept;
 
     LPCVoiceLabProcessor& processor;
     RetroLook skin;
 
-    // Main faders: Mic In, Carrier, Quality, Wet, Dry, Output, then the four
-    // TONE faders Fricative, Low End, Grit, Bandwidth.
-    std::array<LedFader, 10> controls;
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 10> attachments;
+    // Main readouts: Mic In, Carrier, Quality, Wet, Dry, Output (Wet and Dry
+    // stay as hidden parameters), then the four TONE faders Fricative, Low End,
+    // Grit, Bandwidth.
+    std::array<std::unique_ptr<SegReadout>, 6> readouts;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 6> readoutAttachments;
+    std::array<LedFader, 4> toneControls;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4> toneAttachments;
     // TUNING: nine NuVo controls then eight TalkBox controls.
     std::array<LedFader, 17> tuningControls;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 17> tuningAttachments;
@@ -199,15 +278,17 @@ private:
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 24> artAttachments;
     std::array<std::unique_ptr<ChoiceBox>, 2> artSource;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, 2> artSourceAttachments;
-    // NuWah: Sens, Sweep, Mouth, Resonance, Wet, Dry on the main row; Attack,
-    // Release, Smoothing, Size and three switches on its TUNING tab.
-    std::array<LedFader, 10> wahControls;
+    // NuWah: Sens, Sweep, Mouth, Resonance as main readouts (Wet / Dry hidden);
+    // Attack, Release, Smoothing, Size as faders, three switches.
+    std::array<std::unique_ptr<SegReadout>, 6> wahReadouts;
+    std::array<LedFader, 4> wahFaders;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 10> wahAttachments;
-    juce::ToggleButton manualToggle { "MANUAL" }, reverseToggle { "REVERSE" }, naturalToggle { "NATURAL" };
+    SegToggle manualToggle { "MANUAL" }, reverseToggle { "REVERSE" }, naturalToggle { "NATURAL" };
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, 3> wahSwitchAttachments;
     std::unique_ptr<ChoiceBox> orderChoice;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> orderAttachment;
-    juce::ToggleButton unvoicedToggle { "UNVOICED" }, retroToggle { "RETRO" }, bypassToggle { "BYPASS" };
+    SegToggle unvoicedToggle { "UNVOICED" }, retroToggle { "RETRO" };
+    juce::ToggleButton bypassToggle { "BYPASS" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> unvoicedAttachment, retroAttachment, bypassAttachment;
 
     juce::TextButton talkBoxButton { "TALKBOX" }, nuVoButton { "NUVO" }, nuWahButton { "NUWAH" };
@@ -217,26 +298,26 @@ private:
     juce::TextButton prevPreset { "<" }, nextPreset { ">" };
     std::array<juce::TextButton, 3> bankTabs;
     std::array<juce::TextButton, 6> tiles;
-    juce::TextButton savePreset { "SAVE" }, openPreset { "LOAD" };
-    juce::TextButton toneTab { "TONE" }, advButton { "TUNING" }, artButton { "ARTICULATION" };
+    juce::TextButton savePreset { "SAVE" }, openPreset { "LOAD" }, resetAllButton { "RESET ALL" };
+    // Per-section resets: not shown (RESET ALL calls them), kept so each reset
+    // stays individually testable.
     juce::TextButton resetTone { "RESET" }, resetTuning { "RESET" }, resetWah { "RESET" }, resetArticulation { "RESET" };
-    juce::Label artNote, presetMessage;
+    juce::Label presetMessage;
+    SelectedReadout selectedReadout;
 
     lpcvis::VoiceScope scope;
-    LevelMeters meters;
     lpcvis::HiddenUnlock logo;
     VisualLabPanel visualLab;
 
     lpcvis::VisualSettings visuals;
     lpcvis::EnergyFollower follower;
     lpcvis::VisualTuning lastLive;
-    float lastLedOpacity = -1.f, lastVuOpacity = -1.f;
+    float lastLedOpacity = -1.f, spill = 0.6f, shownSpill = -1.f;
     bool visualsDirty = false, lastBypass = false;
     LPCVoiceLabProcessor::VoiceMode lastMode = LPCVoiceLabProcessor::VoiceMode::talkBox;
     juce::Array<LPCVoiceLabProcessor::VoiceMode> userModes;
 
     bool expanded = false;
-    Tab tab = Tab::tone;
     int browseBank = 0;
     juce::Array<juce::File> userPresets;
     struct Tile { juce::String name, kind; int factory = -1; juce::File file; };
@@ -245,9 +326,14 @@ private:
     int presetIndex = -1;
     juce::File currentPresetFile;
 
-    juce::Image background;
+    // Cached at physical pixel scale: static chassis / drawer, glass glare
+    // (drawn over children), screen glow spilling onto the aluminium (faded
+    // with the reactive energy).
+    juce::Image background, glare, spillImage;
     float backgroundScale = 0.f;
     juce::Image aluminium;
+    struct Group { juce::String title; juce::Rectangle<int> area; };
+    std::vector<Group> groups;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LPCVoiceLabEditor)
 };

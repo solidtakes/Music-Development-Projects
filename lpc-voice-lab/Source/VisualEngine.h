@@ -47,16 +47,17 @@ inline const std::array<Palette, 3>& palettes()
 {
     using C = juce::Colour;
     static const std::array<Palette, 3> list {{
-        { "SILVER GREEN",
-          C (0xff050506), C (0xff7d818a), C (0xff1d2124), C (0xff6f6a64), C (0xffece6dc),
+        // Alpha 0.7.1 default: cyan output, silver carrier, purple voice.
+        { "BLACK CYAN",
+          C (0xff020304), C (0xff1a1f24), C (0xff12171b), C (0xff5b6670), C (0xffdfe6ea),
+          { C (0xffd6f8ff), C (0xff2fe0ff) }, { C (0xfff2f4f6), C (0xff8d9aa6) }, { C (0xffe6dbff), C (0xff9b6bff) },
+          C (0xffcbb6ff),
+          C (0xff2fe0ff), C (0xffd6f8ff), C (0xff06202a), C (0xff2fe0ff) },
+        { "BLACK GREEN",
+          C (0xff020304), C (0xff1a1f24), C (0xff12171b), C (0xff5b6670), C (0xffdfe6ea),
           { C (0xffd8ffe9), C (0xff2bff88) }, { C (0xffcdf6ff), C (0xff2fd4ff) }, { C (0xffe6dbff), C (0xff9b6bff) },
           C (0xffcbb6ff),
           C (0xff39ff8f), C (0xffd6ffe8), C (0xff0f2418), C (0xff2bff88) },
-        { "SILVER CYAN",
-          C (0xff040507), C (0xff7d818a), C (0xff1b2026), C (0xff676d74), C (0xffe3ecf0),
-          { C (0xffd6f8ff), C (0xff2fd4ff) }, { C (0xffd8ffe9), C (0xff2bff88) }, { C (0xffe6dbff), C (0xff9b6bff) },
-          C (0xffcbb6ff),
-          C (0xff36e0ff), C (0xffd8f8ff), C (0xff0c1e26), C (0xff2fd4ff) },
         // RMX Lab VIS-05 colours, kept for side-by-side comparison renders.
         { "RMX RED",
           C (0xff080305), C (0xff5a3a3a), C (0xff2a0c12), C (0xff8a4a4a), C (0xffff4832),
